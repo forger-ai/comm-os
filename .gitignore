@@ -10,14 +10,19 @@ dist/
 .ruff_cache/
 .pytest_cache/
 
-# uv
-uv.lock
 
 # Frontend
 node_modules/
 dist/
 .vite/
 *.local
+*.tsbuildinfo
+
+# Local data
+backend/data/*.sqlite
+backend/data/*.sqlite-journal
+backend/data/*.sqlite-shm
+backend/data/*.sqlite-wal
 
 # Env files
 .env
