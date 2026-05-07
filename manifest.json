@@ -1,8 +1,17 @@
 {
   "name": "comm-os",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.4",
+      "summary": "Adds the X3DH key agreement primitive (internal).",
+      "changes": [
+        "Adds app.crypto.x3dh with derive_active and derive_passive on top of pynacl X25519 and HKDF-SHA256.",
+        "Backs the primitive with unit tests for active/passive symmetry, distinct-identity divergence, and argument validation.",
+        "Documents the integration approach in ADR 0001 addendum: hand-rolled X3DH plus python-doubleratchet for ongoing sessions."
+      ]
+    },
     {
       "version": "0.1.3",
       "summary": "Adds relay publication and contact management.",

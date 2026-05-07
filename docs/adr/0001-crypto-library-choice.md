@@ -74,3 +74,24 @@ Before declaring Fase 1 done, run an integration test that:
 6. Verifies all messages decrypt to the original plaintext.
 
 If any step fails reproducibly, the team revisits this ADR.
+
+---
+
+## Addendum — 2026-05-07: integration approach refined
+
+Closer inspection of the installed `python-x3dh` (`x3dh.State` / `x3dh.BaseState`) and `python-doubleratchet` (`DoubleRatchet`, `DiffieHellmanRatchet`) reveals both libraries are designed around abstract base classes that own protocol state internally. Adoption requires subclassing, providing crypto-provider hooks, implementing `_publish_bundle`, and migrating identity / pre-key persistence behind the library's serialized state.
+
+The CommOs backend already ships its own `Identity`, `PreKey`, `SignedPreKey`, `Contact`, and `Session` SQLModel tables (v0.1.1 and v0.1.2). Migrating those behind the library's state machine would invalidate three commits of clean schema work for limited cryptographic gain — the X3DH math is small and well-specified.
+
+This addendum refines the original decision:
+
+- **X3DH:** implement manually on top of `pynacl` primitives (`crypto_scalarmult` for X25519 DH) and `cryptography`'s `HKDF`. The `python-x3dh` library is **not** invoked at runtime. Our schema continues to own pre-key lifecycle (generation, rotation, OPK consumption).
+- **Double Ratchet:** keep `python-doubleratchet`, which accepts an externally derived 32-byte `shared_secret` via `encrypt_initial_message` / `decrypt_initial_message`. We provide concrete subclasses for `KDF`, `AEAD`, `DiffieHellmanRatchet`, and `DoubleRatchet`. The ratchet state is serialized to an opaque BLOB stored in our `Session` table. (To be implemented in a follow-up commit.)
+- **Validation gate** unchanged: round-trip 10x10 messages between two installations must succeed before declaring Fase 1 done.
+
+### Consequences of the addendum
+
+- `python-x3dh` is installed but unused at runtime. Revisit and drop after Fase 1 closes if it stays unused.
+- The crypto correctness surface in our codebase grows by a small, focused module (`app.crypto.x3dh`) backed by unit tests for active/passive symmetry and AEAD authenticity. The Double Ratchet and chain-key state still come from a maintained library.
+- If the validation gate fails, the documented fallback remains a Rust sidecar with `libsignal`.
+

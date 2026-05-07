@@ -11,12 +11,22 @@ from app.crypto.prekeys import (
     generate_one_time_prekeys,
     generate_signed_prekey,
 )
+from app.crypto.x3dh import (
+    X3DHActiveResult,
+    derive_active,
+    derive_passive,
+    passive_associated_data,
+)
 
 __all__ = [
     "GeneratedIdentity",
     "PreKeyMaterial",
     "SignedPreKeyMaterial",
+    "X3DHActiveResult",
+    "derive_active",
+    "derive_passive",
     "generate_identity",
     "generate_one_time_prekeys",
     "generate_signed_prekey",
+    "passive_associated_data",
 ]
