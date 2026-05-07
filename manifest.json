@@ -1,8 +1,18 @@
 {
   "name": "comm-os",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.5",
+      "summary": "Wraps Double Ratchet sessions and clears the ADR validation gate (internal).",
+      "changes": [
+        "Adds app.crypto.session with concrete subclasses for python-doubleratchet (KDF: HKDF-SHA256, AEAD: AES-256-GCM, DH: X25519, Header encoding).",
+        "Exposes a Session wrapper with encrypt/decrypt/serialize/restore methods and start_active/start_passive helpers.",
+        "Persists ratchet state as JSON-encoded bytes ready for the Session.state column.",
+        "Adds end-to-end pytest suite covering round-trip, the ADR 10x10 validation gate, out-of-order delivery, state serialize/restore, and authentication failures (12 tests, all green)."
+      ]
+    },
     {
       "version": "0.1.4",
       "summary": "Adds the X3DH key agreement primitive (internal).",

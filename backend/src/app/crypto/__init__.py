@@ -11,6 +11,13 @@ from app.crypto.prekeys import (
     generate_one_time_prekeys,
     generate_signed_prekey,
 )
+from app.crypto.session import (
+    ActiveStartResult,
+    Session,
+    WireMessage,
+    start_active,
+    start_passive,
+)
 from app.crypto.x3dh import (
     X3DHActiveResult,
     derive_active,
@@ -19,9 +26,12 @@ from app.crypto.x3dh import (
 )
 
 __all__ = [
+    "ActiveStartResult",
     "GeneratedIdentity",
     "PreKeyMaterial",
+    "Session",
     "SignedPreKeyMaterial",
+    "WireMessage",
     "X3DHActiveResult",
     "derive_active",
     "derive_passive",
@@ -29,4 +39,6 @@ __all__ = [
     "generate_one_time_prekeys",
     "generate_signed_prekey",
     "passive_associated_data",
+    "start_active",
+    "start_passive",
 ]
