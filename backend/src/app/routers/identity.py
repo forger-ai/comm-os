@@ -18,7 +18,9 @@ from app.database import get_session
 from app.models import Identity, PreKey, SignedPreKey
 from app.relay_client import (
     RelayBundleNotFound,
+    RelayCredentials,
     RelayError,
+    RelayUnauthorized,
     RelayUnavailable,
     publish_bundle as relay_publish_bundle,
 )
@@ -208,14 +210,29 @@ class PublishResult(BaseModel):
 def publish_to_relay(
     session: Session = Depends(get_session),
 ) -> PublishResult:
+    identity = _current_identity(session)
+    if identity is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="identity_not_initialized",
+        )
     bundle = _build_public_bundle(session)
     payload = bundle.model_dump()
+    auth = RelayCredentials(
+        username=identity.username,
+        signing_private_key=identity.signing_private_key,
+    )
     try:
-        relay_publish_bundle(payload)
+        relay_publish_bundle(payload, auth)
     except RelayUnavailable as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"relay_unreachable:{error}",
+        ) from error
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
         ) from error
     except RelayError as error:
         raise HTTPException(

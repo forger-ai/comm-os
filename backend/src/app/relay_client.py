@@ -1,18 +1,24 @@
 """HTTP client for the comm-os-relay server.
 
-Wraps the relay's REST surface in typed Python calls. The relay never sees
-private key material; this module only forwards what the local backend
-already considers publishable.
+Wraps the relay's REST surface in typed Python calls. Every request that
+mutates relay state or reads private data (`/register`, `/messages`,
+`/messages/pending/{username}`) is signed with the local identity's
+Ed25519 signing key.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
 import httpx
+from nacl.signing import SigningKey
 
 DEFAULT_RELAY_URL = "http://127.0.0.1:8766"
 
@@ -20,6 +26,14 @@ DEFAULT_RELAY_URL = "http://127.0.0.1:8766"
 def _relay_base_url() -> str:
     raw = os.getenv("RELAY_URL", "").strip()
     return (raw or DEFAULT_RELAY_URL).rstrip("/")
+
+
+@dataclass(frozen=True)
+class RelayCredentials:
+    """Material needed to sign authenticated requests to the relay."""
+
+    username: str
+    signing_private_key: bytes
 
 
 @dataclass(frozen=True)
@@ -65,6 +79,10 @@ class RelayRecipientUnknown(Exception):
     """The relay does not know the message recipient."""
 
 
+class RelayUnauthorized(Exception):
+    """The relay rejected the request as unauthenticated or forged."""
+
+
 class RelayError(Exception):
     """The relay returned an unexpected error."""
 
@@ -74,24 +92,79 @@ class RelayError(Exception):
         self.detail = detail
 
 
-def publish_bundle(payload: dict) -> None:
+def _sign_headers(
+    *,
+    method: str,
+    path: str,
+    body: bytes,
+    auth: RelayCredentials,
+) -> dict[str, str]:
+    timestamp = str(int(time.time()))
+    nonce = secrets.token_hex(16)
+    body_hash = hashlib.sha256(body).hexdigest()
+    canonical = (
+        f"{method}\n{path}\n{timestamp}\n{nonce}\n{body_hash}".encode("ascii")
+    )
+    signature = SigningKey(auth.signing_private_key).sign(canonical).signature
+    return {
+        "X-CommOs-Username": auth.username,
+        "X-CommOs-Signature": signature.hex(),
+        "X-CommOs-Timestamp": timestamp,
+        "X-CommOs-Nonce": nonce,
+    }
+
+
+def _path_from_url(url: str) -> str:
+    return httpx.URL(url).path
+
+
+def _raise_for_status(
+    response: httpx.Response,
+    *,
+    expected_status: int,
+    not_found_exception: Optional[type[Exception]] = None,
+    not_found_arg: Optional[str] = None,
+) -> None:
+    if response.status_code == expected_status:
+        return
+    if response.status_code == 401:
+        raise RelayUnauthorized(response.text)
+    if response.status_code == 403:
+        raise RelayUnauthorized(response.text)
+    if response.status_code == 404 and not_found_exception is not None:
+        if not_found_arg is not None:
+            raise not_found_exception(not_found_arg)
+        raise not_found_exception()
+    raise RelayError(response.status_code, response.text)
+
+
+def publish_bundle(payload: dict[str, Any], auth: RelayCredentials) -> None:
     """Publish a bundle to the relay.
 
-    Caller passes the JSON-serializable dict already in the relay's wire
-    format (matching `GET /api/identity/bundle`).
+    The request is signed with the same key that is being registered as
+    the bundle's `signing_public_key`. The relay verifies the signature
+    against the embedded key on first registration and against the
+    stored key on later refreshes.
     """
     url = f"{_relay_base_url()}/register"
+    body = json.dumps(payload).encode("utf-8")
+    headers = _sign_headers(
+        method="POST",
+        path=_path_from_url(url),
+        body=body,
+        auth=auth,
+    )
+    headers["Content-Type"] = "application/json"
     try:
-        response = httpx.post(url, json=payload, timeout=10.0)
+        response = httpx.post(url, content=body, headers=headers, timeout=10.0)
     except httpx.HTTPError as error:
         raise RelayUnavailable(str(error)) from error
 
-    if response.status_code != 204:
-        raise RelayError(response.status_code, response.text)
+    _raise_for_status(response, expected_status=204)
 
 
 def fetch_bundle(username: str) -> FetchedBundle:
-    """Fetch a bundle from the relay. Consumes one one-time pre-key."""
+    """Fetch a bundle from the relay. Public read; no signature required."""
     url = f"{_relay_base_url()}/bundle/{username}"
     try:
         response = httpx.get(url, timeout=10.0)
@@ -130,40 +203,56 @@ def fetch_bundle(username: str) -> FetchedBundle:
 
 def post_message(
     *,
-    from_username: str,
     to_username: str,
     envelope: dict[str, Any],
+    auth: RelayCredentials,
 ) -> None:
-    """Hand an opaque envelope to the relay for delivery."""
+    """Hand an opaque envelope to the relay for delivery.
+
+    The signed sender (auth.username) is the from_username on the wire;
+    the relay rejects mismatches.
+    """
     url = f"{_relay_base_url()}/messages"
     payload = {
-        "from_username": from_username,
+        "from_username": auth.username,
         "to_username": to_username,
         "envelope": envelope,
     }
+    body = json.dumps(payload).encode("utf-8")
+    headers = _sign_headers(
+        method="POST",
+        path=_path_from_url(url),
+        body=body,
+        auth=auth,
+    )
+    headers["Content-Type"] = "application/json"
     try:
-        response = httpx.post(url, json=payload, timeout=10.0)
+        response = httpx.post(url, content=body, headers=headers, timeout=10.0)
     except httpx.HTTPError as error:
         raise RelayUnavailable(str(error)) from error
 
     if response.status_code == 404:
         raise RelayRecipientUnknown(to_username)
-    if response.status_code != 204:
-        raise RelayError(response.status_code, response.text)
+    _raise_for_status(response, expected_status=204)
 
 
-def pull_pending(username: str) -> list[PendingRelayMessage]:
-    """Drain pending messages addressed to this username."""
-    url = f"{_relay_base_url()}/messages/pending/{username}"
+def pull_pending(auth: RelayCredentials) -> list[PendingRelayMessage]:
+    """Drain pending messages addressed to the authenticated username."""
+    url = f"{_relay_base_url()}/messages/pending/{auth.username}"
+    headers = _sign_headers(
+        method="GET",
+        path=_path_from_url(url),
+        body=b"",
+        auth=auth,
+    )
     try:
-        response = httpx.get(url, timeout=10.0)
+        response = httpx.get(url, headers=headers, timeout=10.0)
     except httpx.HTTPError as error:
         raise RelayUnavailable(str(error)) from error
 
     if response.status_code == 404:
-        raise RelayBundleNotFound(username)
-    if response.status_code != 200:
-        raise RelayError(response.status_code, response.text)
+        raise RelayBundleNotFound(auth.username)
+    _raise_for_status(response, expected_status=200)
 
     body = response.json()
     return [

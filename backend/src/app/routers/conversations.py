@@ -39,8 +39,10 @@ from app.relay_client import (
     FetchedBundle,
     PendingRelayMessage,
     RelayBundleNotFound,
+    RelayCredentials,
     RelayError,
     RelayRecipientUnknown,
+    RelayUnauthorized,
     RelayUnavailable,
     fetch_bundle as relay_fetch_bundle,
     post_message as relay_post_message,
@@ -86,6 +88,13 @@ def _require_identity(db: DbSession) -> Identity:
             detail="identity_not_initialized",
         )
     return identity
+
+
+def _credentials(identity: Identity) -> RelayCredentials:
+    return RelayCredentials(
+        username=identity.username,
+        signing_private_key=identity.signing_private_key,
+    )
 
 
 def _contact_or_404(db: DbSession, username: str) -> Contact:
@@ -221,14 +230,19 @@ async def _send_initial_message(
 
     try:
         relay_post_message(
-            from_username=identity.username,
             to_username=contact.username,
             envelope=envelope,
+            auth=_credentials(identity),
         )
     except RelayRecipientUnknown as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="recipient_not_published_on_relay",
+        ) from error
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
         ) from error
     except RelayUnavailable as error:
         raise HTTPException(
@@ -286,14 +300,19 @@ async def _send_subsequent_message(
 
     try:
         relay_post_message(
-            from_username=identity.username,
             to_username=contact.username,
             envelope=envelope,
+            auth=_credentials(identity),
         )
     except RelayRecipientUnknown as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="recipient_not_published_on_relay",
+        ) from error
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
         ) from error
     except RelayUnavailable as error:
         raise HTTPException(
@@ -520,11 +539,16 @@ async def pull_messages(
     identity = _require_identity(db)
 
     try:
-        pending = relay_pull_pending(identity.username)
+        pending = relay_pull_pending(_credentials(identity))
     except RelayBundleNotFound as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="own_bundle_not_published",
+        ) from error
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
         ) from error
     except RelayUnavailable as error:
         raise HTTPException(

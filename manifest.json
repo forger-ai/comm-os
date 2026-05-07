@@ -1,8 +1,17 @@
 {
   "name": "comm-os",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.7",
+      "summary": "Signs every relay request with the local Ed25519 identity key.",
+      "changes": [
+        "Adds RelayCredentials and signs /register, /messages, /messages/pending requests with the local identity's signing key.",
+        "Maps relay 401 / 403 responses to a typed RelayUnauthorized error in app.relay_client.",
+        "Requires comm-os-relay v0.3.0 or later; older relays without authentication still work but no longer reject forged senders."
+      ]
+    },
     {
       "version": "0.1.6",
       "summary": "Closes Fase 1 — encrypted 1:1 conversations end to end.",
