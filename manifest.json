@@ -1,0 +1,98 @@
+{
+  "name": "comm-os",
+  "version": "0.1.0",
+  "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
+  "changelog": [
+    {
+      "version": "0.1.0",
+      "summary": "Initial app bootstrap from the vite-fastapi-sqlite skeleton.",
+      "changes": [
+        "Sets up the comm-os repository structure for the vite-fastapi-sqlite stack.",
+        "Provides placeholder UI and a working FastAPI backend over SQLite.",
+        "Reserves capability declarations for end-to-end messaging, encrypted relay, and local files."
+      ]
+    }
+  ],
+  "author": "CommOs",
+  "license": "MIT",
+  "stack": {
+    "backend": {
+      "language": "python",
+      "framework": "fastapi",
+      "package_manager": "uv",
+      "database": "sqlite",
+      "python_version": "3.12"
+    },
+    "frontend": {
+      "language": "typescript",
+      "framework": "react",
+      "bundler": "vite",
+      "ui": "mui",
+      "node_version": "24"
+    }
+  },
+  "catalog": {
+    "display_name": "CommOs",
+    "short_description": "Mensajeria cifrada de extremo a extremo para tu equipo. Tus datos, tu equipo.",
+    "description": "CommOs es una app local de mensajeria para equipos pyme. Mensajes y archivos se cifran de extremo a extremo y se guardan en tu equipo. Un relay liviano transporta solo paquetes ya cifrados y no puede leer su contenido.",
+    "category": "communication",
+    "capabilities": [
+      {
+        "id": "local_messages",
+        "title": "Guardar mensajes en tu equipo",
+        "description": "Mantiene el historial de mensajes cifrado en una base local en tu computador."
+      },
+      {
+        "id": "encrypted_relay",
+        "title": "Conectar a un relay cifrado",
+        "description": "Envia y recibe paquetes ya cifrados a traves de un servidor relay que no puede leer el contenido."
+      },
+      {
+        "id": "local_files",
+        "title": "Guardar archivos compartidos en tu equipo",
+        "description": "Los archivos compartidos en una conversacion se guardan cifrados en tu equipo y se descifran al abrirlos."
+      }
+    ],
+    "supported_platforms": [
+      "darwin_arm64",
+      "darwin_x64"
+    ],
+    "release": {
+      "repository": "forger-ai/comm-os",
+      "tag_template": "{name}/v{version}",
+      "asset_name_template": "{name}-{version}.zip",
+      "catalog_repository": "forger-ai/apps-catalog",
+      "catalog_manifest_path": "vite-fastapi-sqlite/comm-os/manifest.json"
+    }
+  },
+  "services": [
+    {
+      "name": "backend",
+      "type": "http",
+      "context": "./backend",
+      "port": 8000,
+      "command": "uv run fastapi dev src/app/main.py --host 0.0.0.0 --port 8000",
+      "healthcheck": "/api/health",
+      "environment": {
+        "DATABASE_URL": "sqlite:////app/data/comm_os.sqlite",
+        "CORS_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173"
+      },
+      "volumes": [
+        { "source": "./backend", "target": "/app" },
+        { "source": "./backend/data", "target": "/app/data", "persist": true }
+      ]
+    },
+    {
+      "name": "frontend",
+      "type": "http",
+      "context": "./frontend",
+      "port": 5173,
+      "command": "npm run dev -- --host 0.0.0.0 --port 5173",
+      "environment": {
+        "VITE_API_BASE_URL": "http://localhost:8000"
+      },
+      "depends_on": ["backend"]
+    }
+  ],
+  "skills": ["./skills/stack-database-extension"]
+}
