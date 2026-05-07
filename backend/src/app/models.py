@@ -11,14 +11,77 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class AppSetting(SQLModel, table=True):
-    """Placeholder model for skeleton projects.
+def new_uuid() -> str:
+    return str(uuid4())
 
-    Keep at least one table so DB init/create_all always has a concrete target.
-    """
 
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    key: str = Field(index=True, unique=True)
-    value: Optional[str] = None
+class Identity(SQLModel, table=True):
+    """The local user's own identity. Exactly one row per installation."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    username: str = Field(index=True, unique=True)
+    display_name: str
+    registration_id: int
+    identity_private_key: bytes
+    identity_public_key: bytes
+    signing_private_key: bytes
+    signing_public_key: bytes
+    state: Optional[bytes] = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class PreKey(SQLModel, table=True):
+    """One-time pre-keys consumed during X3DH by remote contacts."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    key_id: int = Field(index=True, unique=True)
+    private_key: bytes
+    public_key: bytes
+    consumed_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class SignedPreKey(SQLModel, table=True):
+    """Signed pre-keys, rotated periodically and signed by the identity key."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    key_id: int = Field(index=True, unique=True)
+    private_key: bytes
+    public_key: bytes
+    signature: bytes
+    created_at: datetime = Field(default_factory=utcnow)
+    retired_at: Optional[datetime] = None
+
+
+class Contact(SQLModel, table=True):
+    """A remote user the local identity can converse with."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    username: str = Field(index=True, unique=True)
+    display_name: Optional[str] = None
+    identity_public_key: bytes
+    added_at: datetime = Field(default_factory=utcnow)
+
+
+class Session(SQLModel, table=True):
+    """A Double Ratchet session bound to a contact."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    contact_id: str = Field(foreign_key="contact.id", index=True, unique=True)
+    state: bytes
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class Message(SQLModel, table=True):
+    """A message in a 1:1 conversation, stored as plaintext after decryption."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    contact_id: str = Field(foreign_key="contact.id", index=True)
+    direction: str
+    body: str
+    status: str = Field(default="queued", index=True)
+    relay_message_id: Optional[str] = None
+    sent_at: Optional[datetime] = None
+    received_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)

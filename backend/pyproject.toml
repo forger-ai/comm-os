@@ -1,6 +1,6 @@
 [project]
 name = "comm-os"
-version = "0.1.0"
+version = "0.1.1"
 description = "CommOs FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
@@ -8,6 +8,9 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "sqlmodel>=0.0.22",
+    "pynacl>=1.5",
+    "x3dh>=1.2",
+    "doubleratchet>=1.1",
 ]
 
 [project.optional-dependencies]

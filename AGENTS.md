@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: bootstrap (v0.1.0). Installs and runs but does not yet send messages.
+- status: Fase 1 in progress (v0.1.0). Identity bootstrap is implemented locally; messaging, contacts, and the relay client are not yet wired up.
 
 ## Functional Goal
 
@@ -45,15 +45,18 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.
-- Shows a placeholder screen confirming the local service is alive.
+- Generates a local identity (X25519 + Ed25519 keypair, registration id) on first setup, stored in the local SQLite database.
+- Exposes `GET /api/identity/me` and `POST /api/identity/init` for the frontend to read or create that identity.
+- Shows an onboarding screen for the user to choose username and display name, and an identity card with the public key fingerprint once configured.
 
 ### What It Does Not Do Today
 
 - Send or receive messages.
 - Manage contacts, workspaces, or channels.
-- Encrypt or decrypt anything beyond the placeholder.
 - Connect to any external relay.
+- Publish pre-key bundles or perform X3DH.
 - Handle files, search, or notifications.
+- Restore an existing identity from another device or backup.
 
 The agent must not invent capabilities outside the current scope. When asked about messaging, contacts, channels, or files, state honestly that those are part of the multi-phase roadmap and not yet available.
 
@@ -105,6 +108,14 @@ These are internal tools. Do not present them as user-facing steps unless the us
 - `docker-compose.yml` — dev environment with mounted helpers from `commons/`.
 - `scripts/package_app.sh` — distributable ZIP builder.
 - `skills/` — agent skills. At v0.1.0 only `stack-database-extension` is included; chat-specific skills land in later phases.
+- `docs/adr/` — architectural decision records. ADR 0001 documents the crypto library choice.
+
+### Backend Modules
+
+- `app.crypto` — owns key material generation. The only place that holds private keys.
+- `app.models` — SQLModel tables for identity, pre-keys, contacts, sessions, and messages.
+- `app.database_ext` — registers tables and runs app-specific migrations on top of the shared commons helper.
+- `app.routers.identity` — identity bootstrap and lookup endpoints.
 
 ### Local Backend Commands
 
@@ -180,7 +191,7 @@ Practical operations with the installed app. Communicate visible result in produ
 
 ### "What can I do with this app?"
 
-At v0.1.0: confirm the app is installed and the local service is alive. State that messaging is part of the roadmap and not yet available.
+At v0.1.0: confirm the app is installed, the local service is alive, and the user can configure their local identity (username and display name). State that messaging, contacts, and the relay are part of the roadmap and not yet available.
 
 ### "Send a message to ..."
 

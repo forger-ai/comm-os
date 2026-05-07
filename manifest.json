@@ -1,8 +1,18 @@
 {
   "name": "comm-os",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.1",
+      "summary": "Adds local identity bootstrap.",
+      "changes": [
+        "Generates a local X25519 + Ed25519 identity pair on first setup.",
+        "Stores identity material in the local SQLite database.",
+        "Exposes identity init and lookup endpoints for the frontend.",
+        "Shows an onboarding screen and identity card with public key fingerprint."
+      ]
+    },
     {
       "version": "0.1.0",
       "summary": "Initial app bootstrap from the vite-fastapi-sqlite skeleton.",
