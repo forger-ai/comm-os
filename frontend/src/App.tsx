@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -8,19 +8,36 @@ import {
   Chip,
   CircularProgress,
   Container,
+  Divider,
+  IconButton,
+  List,
+  ListItem,
+  ListItemSecondaryAction,
+  ListItemText,
   Stack,
   TextField,
   Typography,
 } from "@mui/material";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 
 import { ApiError } from "./api/client";
 import {
+  ContactPublic,
+  addContact,
+  fetchContacts,
+  removeContact,
+} from "./api/contacts";
+import {
   IdentityState,
+  PublishResult,
   fetchIdentity,
   initIdentity,
+  publishToRelay,
 } from "./api/identity";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,32}$/;
+
+type InitializedIdentity = Extract<IdentityState, { initialized: true }>;
 
 export default function App() {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
@@ -42,7 +59,7 @@ export default function App() {
   }, []);
 
   return (
-    <Container maxWidth="sm" sx={{ py: 6 }}>
+    <Container maxWidth="md" sx={{ py: 6 }}>
       <Stack spacing={4} alignItems="center">
         <Stack spacing={1} alignItems="center">
           <Typography variant="h3" fontWeight={700}>
@@ -60,7 +77,12 @@ export default function App() {
           <IdentitySetup onCreated={setIdentity} />
         )}
 
-        {identity?.initialized === true && <IdentityCard identity={identity} />}
+        {identity?.initialized === true && (
+          <Stack spacing={3} sx={{ width: "100%" }}>
+            <IdentityCard identity={identity} />
+            <ContactsPanel ownUsername={identity.username} />
+          </Stack>
+        )}
       </Stack>
     </Container>
   );
@@ -158,11 +180,28 @@ function IdentitySetup({
   );
 }
 
-function IdentityCard({
-  identity,
-}: {
-  identity: Extract<IdentityState, { initialized: true }>;
-}) {
+function IdentityCard({ identity }: { identity: InitializedIdentity }) {
+  const [publishing, setPublishing] = useState(false);
+  const [result, setResult] = useState<PublishResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const handlePublish = async () => {
+    setPublishing(true);
+    setError(null);
+    try {
+      const r = await publishToRelay();
+      setResult(r);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? `No pudimos publicar el bundle: ${err.message}`
+          : "No pudimos publicar el bundle.",
+      );
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   return (
     <Card variant="outlined" sx={{ width: "100%" }}>
       <CardContent>
@@ -191,8 +230,194 @@ function IdentityCard({
             </Typography>
           </Box>
 
+          <Divider />
+
+          <Box>
+            <Typography variant="overline" color="text.secondary">
+              Publicacion en el relay
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Para que otros te encuentren, publica tu paquete de claves
+              publicas al relay. El relay no ve tu contenido.
+            </Typography>
+            <Stack direction="row" spacing={2} alignItems="center" sx={{ mt: 1 }}>
+              <Button
+                variant="contained"
+                onClick={handlePublish}
+                disabled={publishing}
+                startIcon={
+                  publishing ? (
+                    <CircularProgress size={16} color="inherit" />
+                  ) : null
+                }
+              >
+                Publicar al relay
+              </Button>
+              {result && (
+                <Chip
+                  label={`Publicado · ${result.one_time_prekey_count} OPKs disponibles`}
+                  color="success"
+                  variant="outlined"
+                  size="small"
+                />
+              )}
+            </Stack>
+            {error && (
+              <Alert severity="error" sx={{ mt: 1 }}>
+                {error}
+              </Alert>
+            )}
+          </Box>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ContactsPanel({ ownUsername }: { ownUsername: string }) {
+  const [contacts, setContacts] = useState<ContactPublic[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [usernameInput, setUsernameInput] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    setListError(null);
+    try {
+      const list = await fetchContacts(signal);
+      setContacts(list);
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      setListError(
+        err instanceof ApiError
+          ? `No pudimos cargar los contactos: ${err.message}`
+          : "No pudimos cargar los contactos.",
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    void refresh(ac.signal);
+    return () => ac.abort();
+  }, [refresh]);
+
+  const handleAdd = async (event: FormEvent) => {
+    event.preventDefault();
+    const username = usernameInput.trim().toLowerCase();
+    if (!USERNAME_PATTERN.test(username)) {
+      setAddError("Nombre de usuario invalido.");
+      return;
+    }
+    if (username === ownUsername) {
+      setAddError("No podes agregarte a vos mismo.");
+      return;
+    }
+    setAdding(true);
+    setAddError(null);
+    try {
+      await addContact(username);
+      setUsernameInput("");
+      await refresh();
+    } catch (err) {
+      setAddError(
+        err instanceof ApiError
+          ? `No pudimos agregar al contacto: ${err.message}`
+          : "No pudimos agregar al contacto.",
+      );
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleRemove = async (username: string) => {
+    try {
+      await removeContact(username);
+      await refresh();
+    } catch (err) {
+      setListError(
+        err instanceof ApiError
+          ? `No pudimos eliminar al contacto: ${err.message}`
+          : "No pudimos eliminar al contacto.",
+      );
+    }
+  };
+
+  return (
+    <Card variant="outlined" sx={{ width: "100%" }}>
+      <CardContent>
+        <Stack spacing={2}>
+          <Typography variant="h6">Tus contactos</Typography>
+
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            spacing={1}
+            component="form"
+            onSubmit={handleAdd}
+          >
+            <TextField
+              label="Agregar por nombre de usuario"
+              value={usernameInput}
+              onChange={(e) =>
+                setUsernameInput(e.target.value.trim().toLowerCase())
+              }
+              fullWidth
+              size="small"
+            />
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={adding || usernameInput.length === 0}
+              startIcon={
+                adding ? <CircularProgress size={16} color="inherit" /> : null
+              }
+            >
+              Agregar
+            </Button>
+          </Stack>
+
+          {addError && <Alert severity="error">{addError}</Alert>}
+          {listError && <Alert severity="error">{listError}</Alert>}
+
+          {contacts === null ? (
+            <CircularProgress size={20} />
+          ) : contacts.length === 0 ? (
+            <Typography variant="body2" color="text.secondary">
+              Aun no hay contactos. Agrega a alguien por su nombre de usuario.
+            </Typography>
+          ) : (
+            <List dense>
+              {contacts.map((c) => (
+                <ListItem key={c.username} divider>
+                  <ListItemText
+                    primary={`@${c.username}`}
+                    secondary={
+                      c.display_name
+                        ? `${c.display_name} · ${formatFingerprintShort(
+                            c.identity_public_key,
+                          )}`
+                        : formatFingerprintShort(c.identity_public_key)
+                    }
+                    secondaryTypographyProps={{
+                      sx: { fontFamily: "monospace" },
+                    }}
+                  />
+                  <ListItemSecondaryAction>
+                    <IconButton
+                      edge="end"
+                      aria-label={`Eliminar ${c.username}`}
+                      onClick={() => handleRemove(c.username)}
+                    >
+                      <DeleteOutlineIcon fontSize="small" />
+                    </IconButton>
+                  </ListItemSecondaryAction>
+                </ListItem>
+              ))}
+            </List>
+          )}
+
           <Chip
-            label="Conversaciones disponibles en proximas fases"
+            label="Las conversaciones se habilitan en la siguiente fase"
             variant="outlined"
             size="small"
             sx={{ alignSelf: "flex-start" }}
@@ -205,4 +430,9 @@ function IdentityCard({
 
 function formatFingerprint(hex: string): string {
   return hex.toUpperCase().match(/.{1,4}/g)?.join(" ") ?? hex;
+}
+
+function formatFingerprintShort(hex: string): string {
+  const upper = hex.toUpperCase();
+  return `${upper.slice(0, 8)}…${upper.slice(-4)}`;
 }

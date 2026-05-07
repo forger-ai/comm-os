@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 in progress (v0.1.2). Local identity and pre-key bundle generation are implemented; messaging, contacts, the relay client, and X3DH session establishment are not yet wired up.
+- status: Fase 1 in progress (v0.1.3). Local identity, pre-key bundle generation, relay publication, and contact management are implemented. X3DH session establishment, message encryption, and message delivery are not yet wired up.
 
 ## Functional Goal
 
@@ -41,23 +41,25 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.1.2)
+### What It Does Today (v0.1.3)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.
 - Generates a local identity (X25519 + Ed25519 keypair, registration id) on first setup, stored in the local SQLite database.
 - Generates a signed pre-key plus 100 one-time pre-keys at the same time and stores them locally.
-- Exposes `GET /api/identity/me`, `POST /api/identity/init`, and `GET /api/identity/bundle` for the frontend and future relay client.
-- Shows an onboarding screen for the user to choose username and display name, and an identity card with the public key fingerprint once configured.
+- Connects to a `comm-os-relay` server (URL set by `RELAY_URL`) to publish the local bundle and to fetch other users' bundles.
+- Exposes `GET /api/identity/me`, `POST /api/identity/init`, `GET /api/identity/bundle`, `POST /api/identity/publish`, plus `/api/contacts` endpoints (POST to add, GET to list, DELETE to remove).
+- Adding a contact fetches their bundle from the relay, verifies the signed pre-key signature against their signing key, and persists the contact's identity public key locally. Self-add is rejected. Duplicate add is rejected.
+- Shows an onboarding screen, an identity card with publish button, and a contacts panel for adding and listing contacts.
 
 ### What It Does Not Do Today
 
 - Send or receive messages.
-- Manage contacts, workspaces, or channels.
-- Connect to any external relay or publish bundles to it.
+- Manage workspaces or channels.
 - Run X3DH or establish Double Ratchet sessions.
 - Handle files, search, or notifications.
 - Restore an existing identity from another device or backup.
+- Authenticate registrants on the relay (server trusts the username during this scaffold phase).
 
 The agent must not invent capabilities outside the current scope. When asked about messaging, contacts, channels, or files, state honestly that those are part of the multi-phase roadmap and not yet available.
 
@@ -116,7 +118,9 @@ These are internal tools. Do not present them as user-facing steps unless the us
 - `app.crypto` — owns key material generation. The only place that holds private keys.
 - `app.models` — SQLModel tables for identity, pre-keys, contacts, sessions, and messages.
 - `app.database_ext` — registers tables and runs app-specific migrations on top of the shared commons helper.
-- `app.routers.identity` — identity bootstrap and lookup endpoints.
+- `app.relay_client` — synchronous httpx client for the `comm-os-relay` server. Reads `RELAY_URL` from the environment.
+- `app.routers.identity` — identity bootstrap, lookup, bundle, and relay publish endpoints.
+- `app.routers.contacts` — contact add (with relay fetch and signed pre-key verification), list, and remove.
 
 ### Local Backend Commands
 
@@ -192,7 +196,7 @@ Practical operations with the installed app. Communicate visible result in produ
 
 ### "What can I do with this app?"
 
-At v0.1.0: confirm the app is installed, the local service is alive, and the user can configure their local identity (username and display name). State that messaging, contacts, and the relay are part of the roadmap and not yet available.
+At v0.1.3: confirm the app is installed, the local service is alive, and the user can configure their local identity (username and display name), publish their public bundle to the relay, and add other users by username as contacts. Messaging itself is not yet available — it is the next piece of Fase 1.
 
 ### "Send a message to ..."
 

@@ -16,6 +16,12 @@ from app.crypto import (
 )
 from app.database import get_session
 from app.models import Identity, PreKey, SignedPreKey
+from app.relay_client import (
+    RelayBundleNotFound,
+    RelayError,
+    RelayUnavailable,
+    publish_bundle as relay_publish_bundle,
+)
 
 router = APIRouter(prefix="/identity", tags=["identity"])
 
@@ -143,8 +149,7 @@ def init_identity(
     return _identity_to_state(identity)
 
 
-@router.get("/bundle", response_model=IdentityBundle)
-def get_bundle(session: Session = Depends(get_session)) -> IdentityBundle:
+def _build_public_bundle(session: Session) -> IdentityBundle:
     identity = _current_identity(session)
     if identity is None:
         raise HTTPException(
@@ -185,4 +190,46 @@ def get_bundle(session: Session = Depends(get_session)) -> IdentityBundle:
             PreKeyPublic(key_id=pk.key_id, public_key=pk.public_key.hex())
             for pk in one_time
         ],
+    )
+
+
+@router.get("/bundle", response_model=IdentityBundle)
+def get_bundle(session: Session = Depends(get_session)) -> IdentityBundle:
+    return _build_public_bundle(session)
+
+
+class PublishResult(BaseModel):
+    username: str
+    published_at: datetime
+    one_time_prekey_count: int
+
+
+@router.post("/publish", response_model=PublishResult)
+def publish_to_relay(
+    session: Session = Depends(get_session),
+) -> PublishResult:
+    bundle = _build_public_bundle(session)
+    payload = bundle.model_dump()
+    try:
+        relay_publish_bundle(payload)
+    except RelayUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"relay_unreachable:{error}",
+        ) from error
+    except RelayError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_rejected:{error.status_code}:{error.detail}",
+        ) from error
+    except RelayBundleNotFound:  # pragma: no cover - publish never raises this
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="relay_unexpected",
+        )
+
+    return PublishResult(
+        username=bundle.username,
+        published_at=datetime.utcnow(),
+        one_time_prekey_count=len(bundle.one_time_prekeys),
     )
