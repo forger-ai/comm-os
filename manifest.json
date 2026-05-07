@@ -1,8 +1,17 @@
 {
   "name": "comm-os",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.2",
+      "summary": "Generates the local pre-key bundle on first setup.",
+      "changes": [
+        "Generates a signed pre-key and 100 one-time pre-keys when the identity is created.",
+        "Stores pre-key material in the local SQLite database.",
+        "Exposes the public bundle through GET /api/identity/bundle for upcoming relay sync."
+      ]
+    },
     {
       "version": "0.1.1",
       "summary": "Adds local identity bootstrap.",

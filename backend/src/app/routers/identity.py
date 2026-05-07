@@ -9,13 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
-from app.crypto import generate_identity
+from app.crypto import (
+    generate_identity,
+    generate_one_time_prekeys,
+    generate_signed_prekey,
+)
 from app.database import get_session
-from app.models import Identity
+from app.models import Identity, PreKey, SignedPreKey
 
 router = APIRouter(prefix="/identity", tags=["identity"])
 
 USERNAME_PATTERN = r"^[a-z0-9_]{3,32}$"
+INITIAL_ONE_TIME_PREKEYS = 100
 
 
 class InitIdentityRequest(BaseModel):
@@ -31,6 +36,27 @@ class IdentityState(BaseModel):
     signing_public_key: Optional[str] = None
     registration_id: Optional[int] = None
     created_at: Optional[datetime] = None
+
+
+class SignedPreKeyPublic(BaseModel):
+    key_id: int
+    public_key: str
+    signature: str
+
+
+class PreKeyPublic(BaseModel):
+    key_id: int
+    public_key: str
+
+
+class IdentityBundle(BaseModel):
+    username: str
+    display_name: str
+    registration_id: int
+    identity_public_key: str
+    signing_public_key: str
+    signed_prekey: SignedPreKeyPublic
+    one_time_prekeys: list[PreKeyPublic]
 
 
 def _current_identity(session: Session) -> Optional[Identity]:
@@ -91,7 +117,72 @@ def init_identity(
         signing_public_key=keys.signing_public_key,
     )
     session.add(identity)
+
+    signed = generate_signed_prekey(keys.signing_private_key, key_id=1)
+    session.add(
+        SignedPreKey(
+            key_id=signed.key_id,
+            private_key=signed.private_key,
+            public_key=signed.public_key,
+            signature=signed.signature,
+        )
+    )
+
+    for prekey in generate_one_time_prekeys(INITIAL_ONE_TIME_PREKEYS):
+        session.add(
+            PreKey(
+                key_id=prekey.key_id,
+                private_key=prekey.private_key,
+                public_key=prekey.public_key,
+            )
+        )
+
     session.commit()
     session.refresh(identity)
 
     return _identity_to_state(identity)
+
+
+@router.get("/bundle", response_model=IdentityBundle)
+def get_bundle(session: Session = Depends(get_session)) -> IdentityBundle:
+    identity = _current_identity(session)
+    if identity is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="identity_not_initialized",
+        )
+
+    signed = session.exec(
+        select(SignedPreKey)
+        .where(SignedPreKey.retired_at.is_(None))  # type: ignore[union-attr]
+        .order_by(SignedPreKey.created_at.desc())
+        .limit(1)
+    ).first()
+    if signed is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="signed_prekey_missing",
+        )
+
+    one_time = session.exec(
+        select(PreKey)
+        .where(PreKey.consumed_at.is_(None))  # type: ignore[union-attr]
+        .order_by(PreKey.key_id.asc())
+    ).all()
+
+    return IdentityBundle(
+        username=identity.username,
+        display_name=identity.display_name,
+        registration_id=identity.registration_id,
+        identity_public_key=identity.identity_public_key.hex(),
+        signing_public_key=identity.signing_public_key.hex(),
+        signed_prekey=SignedPreKeyPublic(
+            key_id=signed.key_id,
+            public_key=signed.public_key.hex(),
+            signature=signed.signature.hex(),
+        ),
+        one_time_prekeys=[
+            PreKeyPublic(key_id=pk.key_id, public_key=pk.public_key.hex())
+            for pk in one_time
+        ],
+    )

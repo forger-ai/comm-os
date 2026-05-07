@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 in progress (v0.1.0). Identity bootstrap is implemented locally; messaging, contacts, and the relay client are not yet wired up.
+- status: Fase 1 in progress (v0.1.2). Local identity and pre-key bundle generation are implemented; messaging, contacts, the relay client, and X3DH session establishment are not yet wired up.
 
 ## Functional Goal
 
@@ -41,20 +41,21 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.1.0)
+### What It Does Today (v0.1.2)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.
 - Generates a local identity (X25519 + Ed25519 keypair, registration id) on first setup, stored in the local SQLite database.
-- Exposes `GET /api/identity/me` and `POST /api/identity/init` for the frontend to read or create that identity.
+- Generates a signed pre-key plus 100 one-time pre-keys at the same time and stores them locally.
+- Exposes `GET /api/identity/me`, `POST /api/identity/init`, and `GET /api/identity/bundle` for the frontend and future relay client.
 - Shows an onboarding screen for the user to choose username and display name, and an identity card with the public key fingerprint once configured.
 
 ### What It Does Not Do Today
 
 - Send or receive messages.
 - Manage contacts, workspaces, or channels.
-- Connect to any external relay.
-- Publish pre-key bundles or perform X3DH.
+- Connect to any external relay or publish bundles to it.
+- Run X3DH or establish Double Ratchet sessions.
 - Handle files, search, or notifications.
 - Restore an existing identity from another device or backup.
 
