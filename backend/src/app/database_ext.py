@@ -1,14 +1,32 @@
 """App-specific database initialization for CommOs.
 
-Registers SQLModel tables declared by the app and runs migrations local to
-this app on top of the shared `app.database` helper provided by commons.
+Registers SQLModel tables declared by the app and runs lightweight,
+idempotent migrations on top of the shared `app.database` helper provided
+by commons.
 """
 
 from __future__ import annotations
 
+from sqlalchemy import text
+
 from app import models as _models  # noqa: F401  (registers SQLModel tables)
-from app.database import init_db
+from app.database import engine, init_db
+
+
+def _migrate_session_initiated_by_us() -> None:
+    """Add `initiated_by_us` to `session` if running against an older db."""
+    with engine.begin() as conn:
+        rows = conn.execute(text("PRAGMA table_info(session)")).fetchall()
+        names = {row[1] for row in rows}
+        if rows and "initiated_by_us" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE session "
+                    "ADD COLUMN initiated_by_us BOOLEAN NOT NULL DEFAULT 0"
+                )
+            )
 
 
 def init_app_db() -> None:
     init_db()
+    _migrate_session_initiated_by_us()

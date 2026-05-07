@@ -125,7 +125,7 @@ class WireMessage:
 
 @dataclass(frozen=True)
 class ActiveStartResult:
-    session: "Session"
+    ratchet: "Ratchet"
     initial_message: WireMessage
 
 
@@ -149,29 +149,33 @@ def _from_wire(message: WireMessage) -> EncryptedMessage:
     )
 
 
-class Session:
-    """Opaque wrapper around an active Double Ratchet."""
+class Ratchet:
+    """Opaque wrapper around an active Double Ratchet session.
 
-    def __init__(self, ratchet: _CommOsDoubleRatchet) -> None:
-        self._ratchet = ratchet
+    Named `Ratchet` rather than `Session` to avoid collision with both
+    `sqlmodel.Session` and the `Session` SQLModel table.
+    """
+
+    def __init__(self, inner: _CommOsDoubleRatchet) -> None:
+        self._inner = inner
 
     async def encrypt(
         self, plaintext: bytes, associated_data: bytes
     ) -> WireMessage:
-        message = await self._ratchet.encrypt_message(plaintext, associated_data)
+        message = await self._inner.encrypt_message(plaintext, associated_data)
         return _to_wire(message)
 
     async def decrypt(
         self, message: WireMessage, associated_data: bytes
     ) -> bytes:
-        return await self._ratchet.decrypt_message(_from_wire(message), associated_data)
+        return await self._inner.decrypt_message(_from_wire(message), associated_data)
 
     def serialize(self) -> bytes:
-        payload: JSONObject = self._ratchet.json
+        payload: JSONObject = self._inner.json
         return json.dumps(payload).encode("utf-8")
 
     @classmethod
-    def restore(cls, state: bytes) -> "Session":
+    def restore(cls, state: bytes) -> "Ratchet":
         payload = json.loads(state.decode("utf-8"))
         ratchet = _CommOsDoubleRatchet.from_json(payload, **_RATCHET_KWARGS)
         return cls(ratchet)
@@ -184,15 +188,15 @@ async def start_active(
     plaintext: bytes,
     associated_data: bytes,
 ) -> ActiveStartResult:
-    """Initiator side. Returns the session and the initial encrypted message."""
-    ratchet, message = await _CommOsDoubleRatchet.encrypt_initial_message(
+    """Initiator side. Returns the ratchet and the initial encrypted message."""
+    inner, message = await _CommOsDoubleRatchet.encrypt_initial_message(
         shared_secret=shared_secret,
         recipient_ratchet_pub=recipient_ratchet_pub,
         message=plaintext,
         associated_data=associated_data,
         **_RATCHET_KWARGS,
     )
-    return ActiveStartResult(session=Session(ratchet), initial_message=_to_wire(message))
+    return ActiveStartResult(ratchet=Ratchet(inner), initial_message=_to_wire(message))
 
 
 async def start_passive(
@@ -201,13 +205,13 @@ async def start_passive(
     own_ratchet_priv: bytes,
     initial_message: WireMessage,
     associated_data: bytes,
-) -> tuple[Session, bytes]:
-    """Responder side. Returns the session and the decrypted initial plaintext."""
-    ratchet, plaintext = await _CommOsDoubleRatchet.decrypt_initial_message(
+) -> tuple[Ratchet, bytes]:
+    """Responder side. Returns the ratchet and the decrypted initial plaintext."""
+    inner, plaintext = await _CommOsDoubleRatchet.decrypt_initial_message(
         shared_secret=shared_secret,
         own_ratchet_priv=own_ratchet_priv,
         message=_from_wire(initial_message),
         associated_data=associated_data,
         **_RATCHET_KWARGS,
     )
-    return Session(ratchet), plaintext
+    return Ratchet(inner), plaintext

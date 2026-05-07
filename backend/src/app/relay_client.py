@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Optional
+from datetime import datetime
+from typing import Any, Optional
 
 import httpx
 
@@ -45,12 +46,23 @@ class FetchedBundle:
     one_time_prekey: Optional[FetchedOneTimePreKey]
 
 
+@dataclass(frozen=True)
+class PendingRelayMessage:
+    from_username: str
+    received_at: datetime
+    envelope: dict[str, Any]
+
+
 class RelayUnavailable(Exception):
     """The relay could not be reached at all."""
 
 
 class RelayBundleNotFound(Exception):
     """The relay does not know this username."""
+
+
+class RelayRecipientUnknown(Exception):
+    """The relay does not know the message recipient."""
 
 
 class RelayError(Exception):
@@ -114,3 +126,51 @@ def fetch_bundle(username: str) -> FetchedBundle:
             else None
         ),
     )
+
+
+def post_message(
+    *,
+    from_username: str,
+    to_username: str,
+    envelope: dict[str, Any],
+) -> None:
+    """Hand an opaque envelope to the relay for delivery."""
+    url = f"{_relay_base_url()}/messages"
+    payload = {
+        "from_username": from_username,
+        "to_username": to_username,
+        "envelope": envelope,
+    }
+    try:
+        response = httpx.post(url, json=payload, timeout=10.0)
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    if response.status_code == 404:
+        raise RelayRecipientUnknown(to_username)
+    if response.status_code != 204:
+        raise RelayError(response.status_code, response.text)
+
+
+def pull_pending(username: str) -> list[PendingRelayMessage]:
+    """Drain pending messages addressed to this username."""
+    url = f"{_relay_base_url()}/messages/pending/{username}"
+    try:
+        response = httpx.get(url, timeout=10.0)
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    if response.status_code == 404:
+        raise RelayBundleNotFound(username)
+    if response.status_code != 200:
+        raise RelayError(response.status_code, response.text)
+
+    body = response.json()
+    return [
+        PendingRelayMessage(
+            from_username=item["from_username"],
+            received_at=datetime.fromisoformat(item["received_at"]),
+            envelope=item["envelope"],
+        )
+        for item in body.get("messages", [])
+    ]

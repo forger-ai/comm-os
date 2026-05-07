@@ -70,6 +70,7 @@ class Session(SQLModel, table=True):
     id: str = Field(default_factory=new_uuid, primary_key=True)
     contact_id: str = Field(foreign_key="contact.id", index=True, unique=True)
     state: bytes
+    initiated_by_us: bool = Field(default=False)
     updated_at: datetime = Field(default_factory=utcnow)
 
 

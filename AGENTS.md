@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 in progress (v0.1.3). Local identity, pre-key bundle generation, relay publication, and contact management are implemented. X3DH session establishment, message encryption, and message delivery are not yet wired up.
+- status: Fase 1 complete (v0.1.6). Two installations can hold an end-to-end encrypted 1:1 conversation through a thin relay. Workspaces, channels, and files (Fases 2 and 3) are not yet implemented.
 
 ## Functional Goal
 
@@ -41,25 +41,29 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.1.3)
+### What It Does Today (v0.1.6)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.
 - Generates a local identity (X25519 + Ed25519 keypair, registration id) on first setup, stored in the local SQLite database.
 - Generates a signed pre-key plus 100 one-time pre-keys at the same time and stores them locally.
-- Connects to a `comm-os-relay` server (URL set by `RELAY_URL`) to publish the local bundle and to fetch other users' bundles.
-- Exposes `GET /api/identity/me`, `POST /api/identity/init`, `GET /api/identity/bundle`, `POST /api/identity/publish`, plus `/api/contacts` endpoints (POST to add, GET to list, DELETE to remove).
-- Adding a contact fetches their bundle from the relay, verifies the signed pre-key signature against their signing key, and persists the contact's identity public key locally. Self-add is rejected. Duplicate add is rejected.
-- Shows an onboarding screen, an identity card with publish button, and a contacts panel for adding and listing contacts.
+- Connects to a `comm-os-relay` server (URL set by `RELAY_URL`) to publish the local bundle, fetch other users' bundles, and exchange opaque message envelopes.
+- Exposes identity endpoints (`/api/identity/me`, `/api/identity/init`, `/api/identity/bundle`, `/api/identity/publish`).
+- Exposes contact endpoints (`POST /api/contacts`, `GET /api/contacts`, `DELETE /api/contacts/{username}`). Adding a contact fetches their bundle from the relay and verifies the signed pre-key signature.
+- Exposes conversation endpoints:
+  - `POST /api/conversations/{username}/messages` — first message runs X3DH active and starts a Double Ratchet session; subsequent messages reuse the session and ratchet forward.
+  - `GET /api/conversations/{username}/messages` — local plaintext history with direction, timestamps, and status.
+  - `POST /api/conversations/pull` — drains pending envelopes from the relay, decrypts (initial messages bootstrap a session via X3DH passive), persists plaintext history, and consumes the matching one-time pre-key locally.
+- Auto-creates a Contact when a first message arrives from a sender that the user had not added yet.
+- Frontend onboards an identity, publishes the bundle, manages contacts, and opens a conversation view per contact with chat bubbles, a compose box, and 4-second polling against `/api/conversations/pull`.
 
 ### What It Does Not Do Today
 
-- Send or receive messages.
-- Manage workspaces or channels.
-- Run X3DH or establish Double Ratchet sessions.
-- Handle files, search, or notifications.
+- Manage workspaces or channels (Fase 2).
+- Handle files or full-text search (Fase 3).
+- Deliver push notifications when the app window is closed (deferred to a Forger desktop platform change).
 - Restore an existing identity from another device or backup.
-- Authenticate registrants on the relay (server trusts the username during this scaffold phase).
+- Authenticate registrants on the relay (server still trusts the username during this scaffold phase).
 
 The agent must not invent capabilities outside the current scope. When asked about messaging, contacts, channels, or files, state honestly that those are part of the multi-phase roadmap and not yet available.
 
@@ -67,11 +71,11 @@ The agent must not invent capabilities outside the current scope. When asked abo
 
 These phases are planned. They are not active functionality at v0.1.0.
 
-- **Fase 1 — DM 1:1.** Direct messages with end-to-end encryption (Double Ratchet) and a thin relay for delivery.
+- **Fase 1 — DM 1:1.** Direct messages with end-to-end encryption (Double Ratchet) and a thin relay for delivery. **Implemented in v0.1.6.**
 - **Fase 2 — Workspaces and channels.** Group chat using Sender Keys with workspace, channel, and member management.
 - **Fase 3 — Files and search.** Encrypted attachments stored locally and full-text search across local history.
 
-If a user asks about a phase, explain it as planned and not yet available.
+Fase 2 and Fase 3 are still planned and not yet available.
 
 ## Capabilities You Must Not Assume
 
@@ -115,12 +119,13 @@ These are internal tools. Do not present them as user-facing steps unless the us
 
 ### Backend Modules
 
-- `app.crypto` — owns key material generation. The only place that holds private keys.
+- `app.crypto` — owns key material and protocol math. Submodules: `identity` (long-term keys), `prekeys` (signed pre-key + one-time pre-keys), `x3dh` (key agreement on top of pynacl), `session` (Double Ratchet wrapper around python-doubleratchet, exported as `Ratchet`).
 - `app.models` — SQLModel tables for identity, pre-keys, contacts, sessions, and messages.
-- `app.database_ext` — registers tables and runs app-specific migrations on top of the shared commons helper.
-- `app.relay_client` — synchronous httpx client for the `comm-os-relay` server. Reads `RELAY_URL` from the environment.
+- `app.database_ext` — registers tables and runs idempotent local migrations.
+- `app.relay_client` — synchronous httpx client for the `comm-os-relay` server. Reads `RELAY_URL` from the environment. Surfaces `publish_bundle`, `fetch_bundle`, `post_message`, `pull_pending` plus typed errors.
 - `app.routers.identity` — identity bootstrap, lookup, bundle, and relay publish endpoints.
 - `app.routers.contacts` — contact add (with relay fetch and signed pre-key verification), list, and remove.
+- `app.routers.conversations` — orchestrates X3DH + Double Ratchet + relay for sending, pulling, and listing messages.
 
 ### Local Backend Commands
 
@@ -196,7 +201,7 @@ Practical operations with the installed app. Communicate visible result in produ
 
 ### "What can I do with this app?"
 
-At v0.1.3: confirm the app is installed, the local service is alive, and the user can configure their local identity (username and display name), publish their public bundle to the relay, and add other users by username as contacts. Messaging itself is not yet available — it is the next piece of Fase 1.
+At v0.1.6: the app supports the full Fase 1 flow. The user can configure a local identity, publish the bundle to the relay, add contacts by username, and exchange end-to-end encrypted 1:1 messages. Messages are stored as plaintext only on the user's machine; the relay only sees opaque envelopes. Workspaces, channels, file attachments, and full-text search remain part of Fases 2 and 3 and are not yet available.
 
 ### "Send a message to ..."
 

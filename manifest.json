@@ -1,8 +1,21 @@
 {
   "name": "comm-os",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.6",
+      "summary": "Closes Fase 1 — encrypted 1:1 conversations end to end.",
+      "changes": [
+        "Adds POST /api/conversations/{username}/messages: first message runs X3DH active and starts a Double Ratchet session; subsequent messages reuse the session.",
+        "Adds GET /api/conversations/{username}/messages returning the local plaintext history.",
+        "Adds POST /api/conversations/pull which drains pending envelopes from the relay, decrypts them (initial messages bootstrap a session via X3DH passive), and persists the plaintext history.",
+        "Auto-creates a Contact when a first message arrives from an unknown sender; consumed one-time pre-keys are marked locally.",
+        "Frontend gains a conversation view with chat bubbles, compose box, and 4-second polling that calls /pull while open.",
+        "Adds an idempotent migration to add session.initiated_by_us to existing local databases.",
+        "Renames the internal session wrapper from Session to Ratchet to avoid collision with the SQLModel Session table and sqlmodel.Session."
+      ]
+    },
     {
       "version": "0.1.5",
       "summary": "Wraps Double Ratchet sessions and clears the ADR validation gate (internal).",

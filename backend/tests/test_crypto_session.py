@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from app.crypto import (
-    Session,
+    Ratchet,
     derive_active,
     derive_passive,
     generate_identity,
@@ -17,7 +17,7 @@ from doubleratchet import AuthenticationFailedException
 
 
 async def _bootstrap_session_pair(initial_plaintext: bytes = b"hola"):
-    """Run X3DH + Double Ratchet setup, return (alice, bob, decrypted)."""
+    """Run X3DH + Double Ratchet setup, return (alice_ratchet, bob_ratchet, decrypted)."""
     alice = generate_identity()
     bob = generate_identity()
     spk = generate_signed_prekey(bob.signing_private_key, key_id=1)
@@ -48,14 +48,14 @@ async def _bootstrap_session_pair(initial_plaintext: bytes = b"hola"):
     )
     bob_associated = alice.identity_public_key + bob.identity_public_key
 
-    bob_session, decrypted = await start_passive(
+    bob_ratchet, decrypted = await start_passive(
         shared_secret=bob_secret,
         own_ratchet_priv=spk.private_key,
         initial_message=alice_start.initial_message,
         associated_data=bob_associated,
     )
 
-    return alice_start.session, bob_session, decrypted, bob_associated, active.associated_data
+    return alice_start.ratchet, bob_ratchet, decrypted, bob_associated, active.associated_data
 
 
 async def test_initial_message_round_trip():
@@ -105,7 +105,7 @@ async def test_state_serialize_restore_continues_chain():
     alice, bob, _, bob_ad, alice_ad = await _bootstrap_session_pair(b"start")
 
     blob = alice.serialize()
-    alice_restored = Session.restore(blob)
+    alice_restored = Ratchet.restore(blob)
 
     a_msg = await alice_restored.encrypt(b"after restore", alice_ad)
     assert await bob.decrypt(a_msg, bob_ad) == b"after restore"

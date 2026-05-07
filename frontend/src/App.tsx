@@ -18,6 +18,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 
 import { ApiError } from "./api/client";
@@ -34,6 +35,7 @@ import {
   initIdentity,
   publishToRelay,
 } from "./api/identity";
+import { ConversationView } from "./components/ConversationView";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,32}$/;
 
@@ -42,6 +44,7 @@ type InitializedIdentity = Extract<IdentityState, { initialized: true }>;
 export default function App() {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [openContact, setOpenContact] = useState<ContactPublic | null>(null);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -80,7 +83,17 @@ export default function App() {
         {identity?.initialized === true && (
           <Stack spacing={3} sx={{ width: "100%" }}>
             <IdentityCard identity={identity} />
-            <ContactsPanel ownUsername={identity.username} />
+            {openContact ? (
+              <ConversationView
+                contact={openContact}
+                onBack={() => setOpenContact(null)}
+              />
+            ) : (
+              <ContactsPanel
+                ownUsername={identity.username}
+                onOpenChat={setOpenContact}
+              />
+            )}
           </Stack>
         )}
       </Stack>
@@ -274,7 +287,13 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
   );
 }
 
-function ContactsPanel({ ownUsername }: { ownUsername: string }) {
+function ContactsPanel({
+  ownUsername,
+  onOpenChat,
+}: {
+  ownUsername: string;
+  onOpenChat: (contact: ContactPublic) => void;
+}) {
   const [contacts, setContacts] = useState<ContactPublic[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [usernameInput, setUsernameInput] = useState("");
@@ -405,6 +424,14 @@ function ContactsPanel({ ownUsername }: { ownUsername: string }) {
                   <ListItemSecondaryAction>
                     <IconButton
                       edge="end"
+                      aria-label={`Abrir chat con ${c.username}`}
+                      onClick={() => onOpenChat(c)}
+                      sx={{ mr: 0.5 }}
+                    >
+                      <ChatBubbleOutlineIcon fontSize="small" />
+                    </IconButton>
+                    <IconButton
+                      edge="end"
                       aria-label={`Eliminar ${c.username}`}
                       onClick={() => handleRemove(c.username)}
                     >
@@ -415,13 +442,6 @@ function ContactsPanel({ ownUsername }: { ownUsername: string }) {
               ))}
             </List>
           )}
-
-          <Chip
-            label="Las conversaciones se habilitan en la siguiente fase"
-            variant="outlined"
-            size="small"
-            sx={{ alignSelf: "flex-start" }}
-          />
         </Stack>
       </CardContent>
     </Card>

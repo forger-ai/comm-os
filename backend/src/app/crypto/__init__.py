@@ -13,7 +13,7 @@ from app.crypto.prekeys import (
 )
 from app.crypto.session import (
     ActiveStartResult,
-    Session,
+    Ratchet,
     WireMessage,
     start_active,
     start_passive,
@@ -29,7 +29,7 @@ __all__ = [
     "ActiveStartResult",
     "GeneratedIdentity",
     "PreKeyMaterial",
-    "Session",
+    "Ratchet",
     "SignedPreKeyMaterial",
     "WireMessage",
     "X3DHActiveResult",
