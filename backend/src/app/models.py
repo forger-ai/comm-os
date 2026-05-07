@@ -22,6 +22,7 @@ class Identity(SQLModel, table=True):
     username: str = Field(index=True, unique=True)
     display_name: str
     registration_id: int
+    seed: Optional[bytes] = None
     identity_private_key: bytes
     identity_public_key: bytes
     signing_private_key: bytes

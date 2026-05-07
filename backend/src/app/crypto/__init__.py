@@ -4,7 +4,17 @@ Owns all key material and protocol state. Other modules treat this as an
 opaque service and never inspect raw bytes.
 """
 
-from app.crypto.identity import GeneratedIdentity, generate_identity
+from app.crypto.identity import (
+    GeneratedIdentity,
+    derive_identity_from_seed,
+    generate_identity,
+)
+from app.crypto.recovery import (
+    PHRASE_WORDS,
+    SEED_BYTES,
+    phrase_from_seed,
+    seed_from_phrase,
+)
 from app.crypto.prekeys import (
     PreKeyMaterial,
     SignedPreKeyMaterial,
@@ -28,17 +38,22 @@ from app.crypto.x3dh import (
 __all__ = [
     "ActiveStartResult",
     "GeneratedIdentity",
+    "PHRASE_WORDS",
     "PreKeyMaterial",
     "Ratchet",
+    "SEED_BYTES",
     "SignedPreKeyMaterial",
     "WireMessage",
     "X3DHActiveResult",
     "derive_active",
+    "derive_identity_from_seed",
     "derive_passive",
     "generate_identity",
     "generate_one_time_prekeys",
     "generate_signed_prekey",
     "passive_associated_data",
+    "phrase_from_seed",
+    "seed_from_phrase",
     "start_active",
     "start_passive",
 ]

@@ -1,8 +1,21 @@
 {
   "name": "comm-os",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.8",
+      "summary": "Adds identity backup and restore through a 24-word recovery phrase.",
+      "changes": [
+        "Roots identity in a 32-byte master seed and derives identity, signing, and registration material via HKDF-SHA256 with versioned context strings.",
+        "Stores the seed locally in a new identity.seed column (idempotent migration).",
+        "Encodes the seed as a 24-word BIP39 English mnemonic.",
+        "Adds GET /api/identity/recovery-phrase to display the phrase and POST /api/identity/restore to recreate the identity from a phrase plus a username and display name.",
+        "Frontend: new 'Mostrar frase de recuperacion' button with a warning dialog showing the 24 words; the onboarding screen gains a 'Crear nueva' / 'Restaurar con frase' toggle.",
+        "Tests: 9 new pytest cases covering deterministic derivation, phrase round-trip, invalid input, and seed-to-identity reproducibility (21 total, all green).",
+        "Limitations: pre-keys, sessions, contacts, and message history are NOT covered by the phrase. Identities created before v0.1.8 keep working but have no recovery phrase."
+      ]
+    },
     {
       "version": "0.1.7",
       "summary": "Signs every relay request with the local Ed25519 identity key.",

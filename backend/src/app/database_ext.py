@@ -27,6 +27,20 @@ def _migrate_session_initiated_by_us() -> None:
             )
 
 
+def _migrate_identity_seed() -> None:
+    """Add `seed` to `identity` if running against an older db.
+
+    Existing identities created before v0.1.8 will have NULL seed and no
+    recovery phrase available; they keep working otherwise.
+    """
+    with engine.begin() as conn:
+        rows = conn.execute(text("PRAGMA table_info(identity)")).fetchall()
+        names = {row[1] for row in rows}
+        if rows and "seed" not in names:
+            conn.execute(text("ALTER TABLE identity ADD COLUMN seed BLOB"))
+
+
 def init_app_db() -> None:
     init_db()
     _migrate_session_initiated_by_us()
+    _migrate_identity_seed()

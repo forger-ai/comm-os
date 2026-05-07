@@ -1,6 +1,6 @@
 [project]
 name = "comm-os"
-version = "0.1.7"
+version = "0.1.8"
 description = "CommOs FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
     "pynacl>=1.5",
     "x3dh>=1.2",
     "doubleratchet>=1.1",
+    "mnemonic>=0.20",
 ]
 
 [project.optional-dependencies]

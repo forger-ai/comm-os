@@ -8,7 +8,12 @@ import {
   Chip,
   CircularProgress,
   Container,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
+  Grid,
   IconButton,
   List,
   ListItem,
@@ -16,6 +21,8 @@ import {
   ListItemText,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from "@mui/material";
 import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
@@ -32,8 +39,10 @@ import {
   IdentityState,
   PublishResult,
   fetchIdentity,
+  fetchRecoveryPhrase,
   initIdentity,
   publishToRelay,
+  restoreIdentity,
 } from "./api/identity";
 import { ConversationView } from "./components/ConversationView";
 
@@ -101,20 +110,29 @@ export default function App() {
   );
 }
 
+type SetupMode = "create" | "restore";
+
 function IdentitySetup({
   onCreated,
 }: {
   onCreated: (identity: IdentityState) => void;
 }) {
+  const [mode, setMode] = useState<SetupMode>("create");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [phrase, setPhrase] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const usernameValid = USERNAME_PATTERN.test(username);
   const displayNameValid =
     displayName.trim().length > 0 && displayName.length <= 64;
-  const canSubmit = usernameValid && displayNameValid && !submitting;
+  const phraseWordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
+  const phraseValid = phraseWordCount === 24;
+
+  const baseValid = usernameValid && displayNameValid && !submitting;
+  const canSubmit =
+    mode === "create" ? baseValid : baseValid && phraseValid;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -122,16 +140,27 @@ function IdentitySetup({
     setSubmitting(true);
     setError(null);
     try {
-      const next = await initIdentity({
-        username,
-        display_name: displayName.trim(),
-      });
+      const next =
+        mode === "create"
+          ? await initIdentity({
+              username,
+              display_name: displayName.trim(),
+            })
+          : await restoreIdentity({
+              username,
+              display_name: displayName.trim(),
+              recovery_phrase: phrase.trim(),
+            });
       onCreated(next);
     } catch (err) {
+      const fallback =
+        mode === "create"
+          ? "No pudimos crear la identidad."
+          : "No pudimos restaurar la identidad.";
       setError(
         err instanceof ApiError
-          ? `No pudimos crear la identidad: ${err.message}`
-          : "No pudimos crear la identidad.",
+          ? `${fallback.replace(".", "")}: ${err.message}`
+          : fallback,
       );
     } finally {
       setSubmitting(false);
@@ -143,9 +172,23 @@ function IdentitySetup({
       <CardContent>
         <Stack spacing={2} component="form" onSubmit={handleSubmit}>
           <Typography variant="h6">Configura tu identidad</Typography>
+
+          <ToggleButtonGroup
+            value={mode}
+            exclusive
+            onChange={(_, value) => {
+              if (value) setMode(value);
+            }}
+            size="small"
+          >
+            <ToggleButton value="create">Crear nueva</ToggleButton>
+            <ToggleButton value="restore">Restaurar con frase</ToggleButton>
+          </ToggleButtonGroup>
+
           <Typography variant="body2" color="text.secondary">
-            Esta identidad se queda en tu equipo. Otras personas te encuentran
-            con tu nombre de usuario.
+            {mode === "create"
+              ? "Esta identidad se queda en tu equipo. Despues podes guardar tu frase de recuperacion para volver a entrar desde otra maquina."
+              : "Pega tu frase de 24 palabras para recuperar tu identidad. Mensajes y contactos previos no se restauran."}
           </Typography>
 
           <TextField
@@ -175,6 +218,25 @@ function IdentitySetup({
             fullWidth
           />
 
+          {mode === "restore" && (
+            <TextField
+              label="Frase de recuperacion (24 palabras)"
+              value={phrase}
+              onChange={(e) => setPhrase(e.target.value)}
+              error={phrase.length > 0 && !phraseValid}
+              helperText={
+                phrase.length === 0
+                  ? "Separa las palabras con espacios."
+                  : !phraseValid
+                    ? `${phraseWordCount} de 24 palabras.`
+                    : "Frase con la cantidad correcta de palabras."
+              }
+              multiline
+              minRows={3}
+              fullWidth
+            />
+          )}
+
           {error && <Alert severity="error">{error}</Alert>}
 
           <Button
@@ -185,7 +247,7 @@ function IdentitySetup({
               submitting ? <CircularProgress size={16} color="inherit" /> : null
             }
           >
-            Crear identidad
+            {mode === "create" ? "Crear identidad" : "Restaurar identidad"}
           </Button>
         </Stack>
       </CardContent>
@@ -197,6 +259,10 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
   const [publishing, setPublishing] = useState(false);
   const [result, setResult] = useState<PublishResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryPhrase, setRecoveryPhrase] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
 
   const handlePublish = async () => {
     setPublishing(true);
@@ -213,6 +279,29 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
     } finally {
       setPublishing(false);
     }
+  };
+
+  const handleShowRecovery = async () => {
+    setRecoveryOpen(true);
+    if (recoveryPhrase !== null) return;
+    setRecoveryLoading(true);
+    setRecoveryError(null);
+    try {
+      const { phrase } = await fetchRecoveryPhrase();
+      setRecoveryPhrase(phrase);
+    } catch (err) {
+      setRecoveryError(
+        err instanceof ApiError
+          ? `No pudimos mostrar la frase: ${err.message}`
+          : "No pudimos mostrar la frase.",
+      );
+    } finally {
+      setRecoveryLoading(false);
+    }
+  };
+
+  const closeRecovery = () => {
+    setRecoveryOpen(false);
   };
 
   return (
@@ -281,8 +370,74 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
               </Alert>
             )}
           </Box>
+
+          <Divider />
+
+          <Box>
+            <Typography variant="overline" color="text.secondary">
+              Frase de recuperacion
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Guarda estas 24 palabras en un lugar seguro. Te dejan recuperar
+              tu identidad si reinstalas Forger o cambias de equipo.
+            </Typography>
+            <Button
+              variant="outlined"
+              onClick={handleShowRecovery}
+              sx={{ mt: 1 }}
+            >
+              Mostrar frase de recuperacion
+            </Button>
+          </Box>
         </Stack>
       </CardContent>
+
+      <Dialog open={recoveryOpen} onClose={closeRecovery} maxWidth="sm" fullWidth>
+        <DialogTitle>Tu frase de recuperacion</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2}>
+            <Alert severity="warning">
+              Cualquiera con esta frase puede tomar tu identidad. No la
+              compartas con nadie y guardala fuera de linea.
+            </Alert>
+            {recoveryLoading && <CircularProgress size={20} />}
+            {recoveryError && <Alert severity="error">{recoveryError}</Alert>}
+            {recoveryPhrase && (
+              <Grid container spacing={1}>
+                {recoveryPhrase.split(/\s+/).map((word, idx) => (
+                  <Grid item xs={6} sm={4} md={3} key={`${idx}-${word}`}>
+                    <Box
+                      sx={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 1,
+                        px: 1,
+                        py: 0.75,
+                        border: 1,
+                        borderColor: "divider",
+                        borderRadius: 1,
+                        fontFamily: "monospace",
+                      }}
+                    >
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ minWidth: 20 }}
+                      >
+                        {idx + 1}.
+                      </Typography>
+                      <Typography variant="body2">{word}</Typography>
+                    </Box>
+                  </Grid>
+                ))}
+              </Grid>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={closeRecovery}>Cerrar</Button>
+        </DialogActions>
+      </Dialog>
     </Card>
   );
 }

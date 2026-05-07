@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + relay client signed (v0.1.7). Two installations can hold an end-to-end encrypted 1:1 conversation through a thin relay; every mutating request to the relay is signed with the local Ed25519 identity key. Workspaces, channels, and files (Fases 2 and 3) are not yet implemented.
+- status: Fase 1 complete + relay client signed + identity backup (v0.1.8). Two installations can hold an end-to-end encrypted 1:1 conversation through a thin relay; mutating relay calls are signed with the local Ed25519 identity key; the identity itself is recoverable from a 24-word BIP39 phrase. Workspaces, channels, and files (Fases 2 and 3) are not yet implemented.
 
 ## Functional Goal
 
@@ -62,7 +62,7 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 - Manage workspaces or channels (Fase 2).
 - Handle files or full-text search (Fase 3).
 - Deliver push notifications when the app window is closed (deferred to a Forger desktop platform change).
-- Restore an existing identity from another device or backup.
+- Restore pre-keys, contacts, sessions, or message history from a backup. The recovery phrase only restores identity itself; everything else starts fresh.
 - Persist anything in the relay between restarts (the relay still uses an in-memory store).
 - Rotate or recover an identity from a different machine.
 - Push notifications when the app window is closed (waits on a Forger desktop platform change).
@@ -121,7 +121,7 @@ These are internal tools. Do not present them as user-facing steps unless the us
 
 ### Backend Modules
 
-- `app.crypto` — owns key material and protocol math. Submodules: `identity` (long-term keys), `prekeys` (signed pre-key + one-time pre-keys), `x3dh` (key agreement on top of pynacl), `session` (Double Ratchet wrapper around python-doubleratchet, exported as `Ratchet`).
+- `app.crypto` — owns key material and protocol math. Submodules: `identity` (master seed + derived long-term keys), `prekeys` (signed pre-key + one-time pre-keys), `recovery` (24-word BIP39 phrase ↔ seed), `x3dh` (key agreement on top of pynacl), `session` (Double Ratchet wrapper around python-doubleratchet, exported as `Ratchet`).
 - `app.models` — SQLModel tables for identity, pre-keys, contacts, sessions, and messages.
 - `app.database_ext` — registers tables and runs idempotent local migrations.
 - `app.relay_client` — synchronous httpx client for the `comm-os-relay` server. Reads `RELAY_URL` from the environment. Surfaces `publish_bundle`, `fetch_bundle`, `post_message`, `pull_pending` plus typed errors. Mutating calls are signed with the local Ed25519 identity key (`RelayCredentials`) using the four `X-CommOs-*` headers; the server enforces username binding, replay protection, and 5-minute clock skew.

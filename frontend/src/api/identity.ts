@@ -28,3 +28,15 @@ export const initIdentity = (
 
 export const publishToRelay = (signal?: AbortSignal) =>
   post<PublishResult>("/api/identity/publish", null, signal);
+
+export const fetchRecoveryPhrase = (signal?: AbortSignal) =>
+  get<{ phrase: string }>("/api/identity/recovery-phrase", signal);
+
+export const restoreIdentity = (
+  payload: {
+    username: string;
+    display_name: string;
+    recovery_phrase: string;
+  },
+  signal?: AbortSignal,
+) => post<IdentityState>("/api/identity/restore", payload, signal);

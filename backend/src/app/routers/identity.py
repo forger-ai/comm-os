@@ -10,9 +10,12 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from app.crypto import (
+    derive_identity_from_seed,
     generate_identity,
     generate_one_time_prekeys,
     generate_signed_prekey,
+    phrase_from_seed,
+    seed_from_phrase,
 )
 from app.database import get_session
 from app.models import Identity, PreKey, SignedPreKey
@@ -115,10 +118,29 @@ def init_identity(
         )
 
     keys = generate_identity()
-    identity = Identity(
+    _persist_new_identity(
+        session=session,
         username=payload.username,
         display_name=payload.display_name,
+        keys=keys,
+    )
+    identity = _current_identity(session)
+    assert identity is not None  # just persisted
+    return _identity_to_state(identity)
+
+
+def _persist_new_identity(
+    *,
+    session: Session,
+    username: str,
+    display_name: str,
+    keys,  # GeneratedIdentity
+) -> None:
+    identity = Identity(
+        username=username,
+        display_name=display_name,
         registration_id=keys.registration_id,
+        seed=keys.seed,
         identity_private_key=keys.identity_private_key,
         identity_public_key=keys.identity_public_key,
         signing_private_key=keys.signing_private_key,
@@ -146,8 +168,76 @@ def init_identity(
         )
 
     session.commit()
-    session.refresh(identity)
 
+
+class RecoveryPhraseResponse(BaseModel):
+    phrase: str
+
+
+class RestoreIdentityRequest(BaseModel):
+    username: str = Field(pattern=USERNAME_PATTERN)
+    display_name: str = Field(min_length=1, max_length=64)
+    recovery_phrase: str = Field(min_length=1)
+
+
+@router.get("/recovery-phrase", response_model=RecoveryPhraseResponse)
+def get_recovery_phrase(
+    session: Session = Depends(get_session),
+) -> RecoveryPhraseResponse:
+    identity = _current_identity(session)
+    if identity is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="identity_not_initialized",
+        )
+    if not identity.seed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="no_recovery_phrase_for_legacy_identity",
+        )
+    return RecoveryPhraseResponse(phrase=phrase_from_seed(identity.seed))
+
+
+@router.post(
+    "/restore",
+    response_model=IdentityState,
+    status_code=status.HTTP_201_CREATED,
+)
+def restore_identity(
+    payload: RestoreIdentityRequest,
+    session: Session = Depends(get_session),
+) -> IdentityState:
+    if _current_identity(session) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="identity_already_initialized",
+        )
+
+    if session.exec(
+        select(Identity).where(Identity.username == payload.username)
+    ).first() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="username_taken_locally",
+        )
+
+    try:
+        seed = seed_from_phrase(payload.recovery_phrase)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"invalid_recovery_phrase:{error}",
+        ) from error
+
+    keys = derive_identity_from_seed(seed)
+    _persist_new_identity(
+        session=session,
+        username=payload.username,
+        display_name=payload.display_name,
+        keys=keys,
+    )
+    identity = _current_identity(session)
+    assert identity is not None  # just persisted
     return _identity_to_state(identity)
 
 
