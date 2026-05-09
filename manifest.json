@@ -1,8 +1,19 @@
 {
   "name": "comm-os",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.10",
+      "summary": "Adds router-level integration tests covering identity, contacts, and conversations.",
+      "changes": [
+        "Adds 39 new pytest cases (60 total, all green in <2s) that drive the FastAPI app via TestClient with mocked relay calls.",
+        "Covers identity bootstrap, recovery phrase round-trip, restore, publish, and refill including relay-error mappings.",
+        "Covers contact add (with signed pre-key signature verification), list, remove, and error paths.",
+        "Covers conversations send (initial vs subsequent envelopes) and pull (auto-create contact, OPK consumption, skip on missing OPK or unknown sender).",
+        "Replaces the deprecated datetime.utcnow() with timezone-aware datetime.now(timezone.utc) in /publish."
+      ]
+    },
     {
       "version": "0.1.9",
       "summary": "Refills one-time pre-keys when the relay's pool gets low.",

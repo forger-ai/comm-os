@@ -10,7 +10,7 @@ from app.routers.identity import router as identity_router
 
 app = FastAPI(
     title="CommOs API",
-    version="0.1.9",
+    version="0.1.10",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",

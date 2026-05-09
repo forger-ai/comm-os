@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -463,6 +463,6 @@ def publish_to_relay(
 
     return PublishResult(
         username=bundle.username,
-        published_at=datetime.utcnow(),
+        published_at=datetime.now(timezone.utc),
         one_time_prekey_count=len(bundle.one_time_prekeys),
     )
