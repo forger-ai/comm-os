@@ -1122,34 +1122,17 @@ async def send_message(
     return _to_message_public(message, db)
 
 
-@router.post("/pull", response_model=PullSummary)
-async def pull_messages(
-    db: DbSession = Depends(get_session),
+async def drain_pending_envelopes(
+    db: DbSession, identity: Identity
 ) -> PullSummary:
-    identity = _require_identity(db)
+    """Drain the relay's queue for `identity` into local plaintext history.
 
-    try:
-        pending = relay_pull_pending(_credentials(identity))
-    except RelayBundleNotFound as error:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="own_bundle_not_published",
-        ) from error
-    except RelayUnauthorized as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"relay_unauthorized:{error}",
-        ) from error
-    except RelayUnavailable as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"relay_unreachable:{error}",
-        ) from error
-    except RelayError as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"relay_rejected:{error.status_code}",
-        ) from error
+    Shared by the HTTP `POST /api/conversations/pull` endpoint and the
+    WebSocket push consumer (`relay_ws_client.run_push_consumer`). The
+    HTTP wrapper translates relay errors into FastAPI HTTPExceptions; the
+    push consumer logs them and waits for the next nudge.
+    """
+    pending = relay_pull_pending(_credentials(identity))
 
     decrypted = 0
     skipped = 0
@@ -1179,3 +1162,33 @@ async def pull_messages(
     db.commit()
 
     return PullSummary(decrypted=decrypted, skipped=skipped, reasons=reasons)
+
+
+@router.post("/pull", response_model=PullSummary)
+async def pull_messages(
+    db: DbSession = Depends(get_session),
+) -> PullSummary:
+    identity = _require_identity(db)
+
+    try:
+        return await drain_pending_envelopes(db, identity)
+    except RelayBundleNotFound as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="own_bundle_not_published",
+        ) from error
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
+        ) from error
+    except RelayUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"relay_unreachable:{error}",
+        ) from error
+    except RelayError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_rejected:{error.status_code}",
+        ) from error

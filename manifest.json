@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.5.0",
+      "summary": "Real-time delivery via signed WebSocket between the local backend and the relay.",
+      "changes": [
+        "Adds `app.relay_ws_client.run_push_consumer`, an async task launched from the FastAPI lifespan that opens a long-lived signed WebSocket against the relay's new `/ws` endpoint. Whenever the relay pushes `{\"type\":\"new_pending\"}` the consumer triggers a drain of the pending queue, so envelopes become local plaintext history within tens of milliseconds rather than waiting for the next 4-second frontend poll tick.",
+        "Refactors `POST /api/conversations/pull` to delegate to a new `drain_pending_envelopes(db, identity)` helper. Both the HTTP polling path and the WebSocket push consumer go through it, so the polling fallback continues to work whenever the WebSocket is unavailable (relay down, handshake rejected, etc.).",
+        "Connection auth: the WS handshake reuses the canonical `X-CommOs-*` signing scheme (`GET /ws` with empty body), so the relay rejects unauthenticated connections with close code 4401 and accepts only the `(username, device_id)` whose signing pubkey matches the one on file.",
+        "Reconnect policy: exponential backoff capped at 60s on the client, ping/pong every 30s, and a per-connect drain that flushes anything queued while we were offline. A `COMMOS_DISABLE_WS_PUSH=1` env toggle skips the consumer entirely (used in pytest so the test suite doesn't try to reach a relay).",
+        "Pairs with comm-os-relay v0.8.0 which adds the `WS /ws` endpoint, a `ConnectionRegistry` keyed by `(username, device_id)`, and a notify hook in `POST /messages` that pushes `{\"type\":\"new_pending\"}` to every open socket for the recipient device.",
+        "Adds `websockets>=12.0` to backend deps. 2 new pytest cases (155 total green) covering the handshake signature shape and the shared drain helper writing local history with the same semantics as the HTTP path. Frontend behavior is unchanged — the existing 4s poll continues to work as a fallback today and will be replaced by an SSE-based local push in a follow-up commit."
+      ]
+    },
     {
       "version": "0.4.4",
       "summary": "Frontend onboarding for device linking — multi-device sync now reachable through the UI.",

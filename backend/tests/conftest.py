@@ -21,6 +21,11 @@ if _TEST_DB.exists():
     _TEST_DB.unlink()
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB}"
 os.environ.setdefault("RELAY_URL", "http://test-relay")
+# The lifespan event normally spawns a long-lived WebSocket consumer
+# pointed at the relay; disable it under pytest so tests don't try to
+# reach an unreachable relay (and to avoid leaking background tasks
+# between fixtures).
+os.environ.setdefault("COMMOS_DISABLE_WS_PUSH", "1")
 
 from fastapi.testclient import TestClient  # noqa: E402
 

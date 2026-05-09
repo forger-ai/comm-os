@@ -127,7 +127,7 @@ wheels = [
 
 [[package]]
 name = "comm-os"
-version = "0.4.3"
+version = "0.4.4"
 source = { editable = "." }
 dependencies = [
     { name = "doubleratchet" },
@@ -137,6 +137,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pynacl" },
     { name = "sqlmodel" },
+    { name = "websockets" },
     { name = "x3dh" },
 ]
 
@@ -161,6 +162,7 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4" },
     { name = "sqlmodel", specifier = ">=0.0.22" },
+    { name = "websockets", specifier = ">=12.0" },
     { name = "x3dh", specifier = ">=1.2" },
 ]
 provides-extras = ["dev"]
