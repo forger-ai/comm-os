@@ -146,3 +146,64 @@ class ChannelMember(SQLModel, table=True):
     channel_id: str = Field(foreign_key="channel.id", index=True)
     username: str = Field(index=True)
     added_at: datetime = Field(default_factory=utcnow)
+
+
+class MyChannelKey(SQLModel, table=True):
+    """My local sender-key state for a channel I send to.
+
+    The state field holds the JSON-serialized SenderKeyState. The
+    distributed_to field is the JSON list of peer usernames that have
+    already received the SKDM for the current distribution_id.
+    """
+
+    __table_args__ = (
+        UniqueConstraint("channel_id", name="uq_my_channel_key"),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    channel_id: str = Field(foreign_key="channel.id", index=True)
+    state_json: bytes
+    distributed_to_json: bytes = Field(default=b"[]")
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class PeerChannelKey(SQLModel, table=True):
+    """A peer's sender-key state for a channel I receive from.
+
+    Keyed by (channel, sender, distribution_id). When a peer rotates
+    their key, a new row is added; old rows stay so messages already
+    queued under the previous distribution_id can still decrypt.
+    """
+
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_id",
+            "sender_username",
+            "distribution_id",
+            name="uq_peer_channel_key",
+        ),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    channel_id: str = Field(foreign_key="channel.id", index=True)
+    sender_username: str = Field(index=True)
+    distribution_id: bytes
+    state_json: bytes
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ChannelMessage(SQLModel, table=True):
+    """A plaintext channel message in local history."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    channel_id: str = Field(foreign_key="channel.id", index=True)
+    sender_username: str = Field(index=True)
+    direction: str
+    body: str
+    distribution_id: bytes
+    iteration: int
+    sent_at: Optional[datetime] = None
+    received_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)

@@ -1,8 +1,22 @@
 {
   "name": "comm-os",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.2.2",
+      "summary": "Wires Sender Keys end-to-end: channel messages with SKDM fan-out and group decryption on pull.",
+      "changes": [
+        "Adds MyChannelKey, PeerChannelKey, and ChannelMessage SQLModel tables.",
+        "Wraps every 1:1 ratchet plaintext in a small JSON envelope {kind, ...}; supports kinds user_message, skdm, channel_message; falls back to legacy plaintext when JSON parsing fails.",
+        "Adds POST /api/channels/{id}/messages: encrypts the body with the channel's sender key, sends a 1:1 SKDM to every member that has not yet received the current distribution_id, then sends the channel ciphertext 1:1 to each peer. Persists outgoing ChannelMessage and tracks distributed_to per channel.",
+        "Adds GET /api/channels/{id}/messages returning the local plaintext history.",
+        "Updates /api/conversations/pull to dispatch by kind: SKDMs auto-create the workspace + channel + member rows on the receiver side and install a PeerChannelKey; channel ciphertexts are decrypted with the matching peer key and persisted.",
+        "Refactors 1:1 send into send_one_to_one_payload, shared by the user-message route and channel fan-out.",
+        "Backed by 9 new pytest cases covering send (alone, with peer, no-repeat SKDM, 404, 403) and receive (auto-create + decrypt, missing peer key skip, JSON-wrapper regression). Total suite: 103 green in <5s.",
+        "Frontend for workspaces, channels, and group conversations is the next commit."
+      ]
+    },
     {
       "version": "0.2.1",
       "summary": "Adds the Sender Keys group-crypto primitive (internal).",

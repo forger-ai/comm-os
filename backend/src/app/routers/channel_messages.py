@@ -1,0 +1,294 @@
+"""Channel messaging endpoints (Fase 2 — group send + history).
+
+This router covers the active group-messaging surface that complements
+the workspace and channel CRUD in `app.routers.workspaces`. Sending a
+channel message:
+
+1. Loads or generates the local sender's `SenderKeyState` for this
+   channel, persisted as a `MyChannelKey` row.
+2. For each channel member who has not yet received an SKDM for the
+   current `distribution_id`, fans out a 1:1 SKDM via the existing
+   Double Ratchet session (so the recipient can install the matching
+   `PeerChannelKey` on their side).
+3. Encrypts the plaintext body with `encrypt_group`, advances the chain
+   key, and fans out the resulting `GroupCiphertext` to every channel
+   member as a 1:1 envelope of kind=channel_message.
+4. Persists the outgoing message in `ChannelMessage` for local history.
+
+Reading the channel returns the local plaintext history (incoming and
+outgoing) ordered by creation time. Incoming messages are produced by
+`/api/conversations/pull` once it dispatches an SKDM (auto-creating the
+workspace and channel as needed) and a channel ciphertext.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlmodel import Session as DbSession
+from sqlmodel import select
+
+from app.crypto import (
+    deserialize_sender_state,
+    distribution_from_state,
+    encrypt_group,
+    generate_sender_key,
+    serialize_sender_state,
+)
+from app.database import get_session
+from app.models import (
+    Channel,
+    ChannelMember,
+    ChannelMessage,
+    Contact,
+    Identity,
+    MyChannelKey,
+    Workspace,
+    WorkspaceMember,
+)
+from app.routers.conversations import (
+    KIND_CHANNEL_MESSAGE,
+    KIND_SKDM,
+    _channel_associated_data,
+    _utcnow,
+    send_one_to_one_payload,
+)
+
+router = APIRouter(tags=["channel_messages"])
+
+log = logging.getLogger(__name__)
+
+
+class SendChannelMessageRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=8192)
+
+
+class ChannelMessagePublic(BaseModel):
+    id: str
+    channel_id: str
+    sender_username: str
+    direction: str
+    body: str
+    iteration: int
+    sent_at: Optional[datetime] = None
+    received_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class ChannelSendSummary(BaseModel):
+    message: ChannelMessagePublic
+    delivered_to: list[str]
+    skdm_sent_to: list[str]
+    skipped: list[str]
+
+
+def _require_identity(db: DbSession) -> Identity:
+    identity = db.exec(select(Identity).limit(1)).first()
+    if identity is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="identity_not_initialized",
+        )
+    return identity
+
+
+def _require_channel(db: DbSession, channel_id: str) -> Channel:
+    channel = db.get(Channel, channel_id)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="channel_not_found",
+        )
+    return channel
+
+
+def _require_membership(db: DbSession, channel: Channel, username: str) -> None:
+    member = db.exec(
+        select(ChannelMember).where(
+            ChannelMember.channel_id == channel.id,
+            ChannelMember.username == username,
+        )
+    ).first()
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not_a_channel_member",
+        )
+
+
+def _to_public(message: ChannelMessage) -> ChannelMessagePublic:
+    return ChannelMessagePublic(
+        id=message.id,
+        channel_id=message.channel_id,
+        sender_username=message.sender_username,
+        direction=message.direction,
+        body=message.body,
+        iteration=message.iteration,
+        sent_at=message.sent_at,
+        received_at=message.received_at,
+        created_at=message.created_at,
+    )
+
+
+@router.get(
+    "/channels/{channel_id}/messages",
+    response_model=list[ChannelMessagePublic],
+)
+def list_channel_messages(
+    channel_id: str,
+    db: DbSession = Depends(get_session),
+) -> list[ChannelMessagePublic]:
+    identity = _require_identity(db)
+    channel = _require_channel(db, channel_id)
+    _require_membership(db, channel, identity.username)
+    rows = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.channel_id == channel_id)
+        .order_by(ChannelMessage.created_at.asc())
+    ).all()
+    return [_to_public(m) for m in rows]
+
+
+@router.post(
+    "/channels/{channel_id}/messages",
+    response_model=ChannelSendSummary,
+    status_code=status.HTTP_201_CREATED,
+)
+async def send_channel_message(
+    channel_id: str,
+    payload: SendChannelMessageRequest,
+    db: DbSession = Depends(get_session),
+) -> ChannelSendSummary:
+    identity = _require_identity(db)
+    channel = _require_channel(db, channel_id)
+    _require_membership(db, channel, identity.username)
+    workspace = db.get(Workspace, channel.workspace_id)
+    if workspace is None:  # pragma: no cover - referential integrity
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="workspace_not_found",
+        )
+
+    # Load or mint my sender-key state for this channel.
+    mck = db.exec(
+        select(MyChannelKey).where(MyChannelKey.channel_id == channel_id)
+    ).first()
+    if mck is None:
+        sender_state = generate_sender_key()
+        mck = MyChannelKey(
+            channel_id=channel_id,
+            state_json=json.dumps(serialize_sender_state(sender_state)).encode(
+                "utf-8"
+            ),
+            distributed_to_json=b"[]",
+        )
+        db.add(mck)
+        db.flush()
+    else:
+        sender_state = deserialize_sender_state(
+            json.loads(mck.state_json.decode("utf-8"))
+        )
+
+    distributed_to: set[str] = set(
+        json.loads(mck.distributed_to_json.decode("utf-8") or "[]")
+    )
+
+    # Build the SKDM template BEFORE encrypting so it captures the chain
+    # at the iteration the recipient should bootstrap from.
+    skdm_payload = {
+        "kind": KIND_SKDM,
+        "workspace_id": workspace.id,
+        "workspace_name": workspace.name,
+        "workspace_owner_username": workspace.owner_username,
+        "channel_id": channel.id,
+        "channel_name": channel.name,
+        "distribution": distribution_from_state(sender_state).to_dict(),
+    }
+
+    # Encrypt the body with the sender chain at the current iteration.
+    associated_data = _channel_associated_data(channel.id, identity.username)
+    ciphertext = encrypt_group(
+        sender_state, payload.body.encode("utf-8"), associated_data
+    )
+
+    channel_message_payload = {
+        "kind": KIND_CHANNEL_MESSAGE,
+        "channel_id": channel.id,
+        "ciphertext": ciphertext.to_dict(),
+    }
+
+    members = db.exec(
+        select(ChannelMember).where(ChannelMember.channel_id == channel_id)
+    ).all()
+    peers = [m.username for m in members if m.username != identity.username]
+
+    delivered_to: list[str] = []
+    skdm_sent_to: list[str] = []
+    skipped: list[str] = []
+
+    for peer_username in peers:
+        contact = db.exec(
+            select(Contact).where(Contact.username == peer_username)
+        ).first()
+        if contact is None:
+            skipped.append(f"{peer_username}:no_contact")
+            continue
+
+        try:
+            if peer_username not in distributed_to:
+                await send_one_to_one_payload(
+                    db,
+                    identity,
+                    contact,
+                    json.dumps(skdm_payload).encode("utf-8"),
+                )
+                distributed_to.add(peer_username)
+                skdm_sent_to.append(peer_username)
+
+            await send_one_to_one_payload(
+                db,
+                identity,
+                contact,
+                json.dumps(channel_message_payload).encode("utf-8"),
+            )
+            delivered_to.append(peer_username)
+        except HTTPException as error:
+            log.warning(
+                "channel send to %s failed: %s",
+                peer_username,
+                getattr(error, "detail", error),
+            )
+            skipped.append(f"{peer_username}:{getattr(error, 'detail', 'error')}")
+
+    # Persist the rotated sender state and the bookkeeping list.
+    mck.state_json = json.dumps(serialize_sender_state(sender_state)).encode(
+        "utf-8"
+    )
+    mck.distributed_to_json = json.dumps(sorted(distributed_to)).encode("utf-8")
+    mck.updated_at = _utcnow()
+    db.add(mck)
+
+    message = ChannelMessage(
+        channel_id=channel.id,
+        sender_username=identity.username,
+        direction="outgoing",
+        body=payload.body,
+        distribution_id=ciphertext.distribution_id,
+        iteration=ciphertext.iteration,
+        sent_at=_utcnow(),
+    )
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+
+    return ChannelSendSummary(
+        message=_to_public(message),
+        delivered_to=delivered_to,
+        skdm_sent_to=skdm_sent_to,
+        skipped=skipped,
+    )

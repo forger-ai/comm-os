@@ -2,14 +2,21 @@
 
 Orchestrates the cryptographic primitives (X3DH + Double Ratchet) and the
 relay client into a usable HTTP surface for the frontend.
+
+Every encrypted 1:1 payload is wrapped in a small JSON envelope
+`{"kind": ..., ...}` so the same Double Ratchet session can carry
+direct user messages, sender-key distribution messages (SKDMs), and
+encrypted channel ciphertexts. Plaintext that doesn't parse as JSON is
+treated as a legacy user message for backward compatibility.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from nacl.exceptions import BadSignatureError
@@ -19,21 +26,36 @@ from sqlmodel import Session as DbSession
 from sqlmodel import select
 
 from app.crypto import (
+    GroupAuthenticationFailed,
+    GroupCiphertext,
+    GroupDecryptionFailed,
+    GroupKeyUnavailable,
+    GroupOutOfOrder,
     Ratchet,
+    ReceiverState,
+    SenderKeyDistribution,
     WireMessage,
+    decrypt_group,
     derive_active,
     derive_passive,
+    receiver_from_distribution,
     start_active,
     start_passive,
 )
 from app.database import get_session
 from app.models import (
+    Channel,
+    ChannelMember,
+    ChannelMessage,
     Contact,
     Identity,
     Message,
+    PeerChannelKey,
     PreKey,
     Session as SessionRow,
     SignedPreKey,
+    Workspace,
+    WorkspaceMember,
 )
 from app.relay_client import (
     FetchedBundle,
@@ -54,6 +76,13 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 log = logging.getLogger(__name__)
 
 ENVELOPE_VERSION = 1
+
+# Inner-payload kinds. The bytes encrypted by the 1:1 ratchet are JSON
+# of {"kind": ..., ...}. Legacy plaintext (no JSON wrapper) is treated as
+# a user_message body.
+KIND_USER_MESSAGE = "user_message"
+KIND_SKDM = "skdm"
+KIND_CHANNEL_MESSAGE = "channel_message"
 
 
 class SendMessageRequest(BaseModel):
@@ -154,12 +183,34 @@ def _wire_from_envelope(envelope: dict[str, Any]) -> WireMessage:
     )
 
 
-async def _send_initial_message(
+async def send_one_to_one_payload(
     db: DbSession,
     identity: Identity,
     contact: Contact,
-    body: str,
-) -> Message:
+    payload: bytes,
+) -> None:
+    """Encrypt + post a 1:1 envelope. Initial or subsequent depending on session state.
+
+    Caller is responsible for any history persistence (Message,
+    ChannelMessage) — this helper only handles the cryptographic
+    transport layer, so it can be reused by both 1:1 user-message sends
+    and channel-message fan-out.
+    """
+    session_row = db.exec(
+        select(SessionRow).where(SessionRow.contact_id == contact.id)
+    ).first()
+    if session_row is None:
+        await _send_initial_payload(db, identity, contact, payload)
+    else:
+        await _send_subsequent_payload(db, identity, contact, session_row, payload)
+
+
+async def _send_initial_payload(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: bytes,
+) -> None:
     try:
         bundle: FetchedBundle = relay_fetch_bundle(contact.username)
     except RelayBundleNotFound as error:
@@ -215,7 +266,7 @@ async def _send_initial_message(
     start = await start_active(
         shared_secret=active.shared_secret,
         recipient_ratchet_pub=bundle.signed_prekey.public_key,
-        plaintext=body.encode("utf-8"),
+        plaintext=payload,
         associated_data=associated_data,
     )
 
@@ -228,61 +279,25 @@ async def _send_initial_message(
         },
     )
 
-    try:
-        relay_post_message(
-            to_username=contact.username,
-            envelope=envelope,
-            auth=_credentials(identity),
+    _post_envelope(identity, contact, envelope)
+
+    db.add(
+        SessionRow(
+            contact_id=contact.id,
+            state=start.ratchet.serialize(),
+            initiated_by_us=True,
         )
-    except RelayRecipientUnknown as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="recipient_not_published_on_relay",
-        ) from error
-    except RelayUnauthorized as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"relay_unauthorized:{error}",
-        ) from error
-    except RelayUnavailable as error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"relay_unreachable:{error}",
-        ) from error
-    except RelayError as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"relay_rejected:{error.status_code}",
-        ) from error
-
-    session_row = SessionRow(
-        contact_id=contact.id,
-        state=start.ratchet.serialize(),
-        initiated_by_us=True,
     )
-    db.add(session_row)
-
-    now = _utcnow()
-    message = Message(
-        contact_id=contact.id,
-        direction="outgoing",
-        body=body,
-        status="sent",
-        sent_at=now,
-    )
-    db.add(message)
     db.commit()
-    db.refresh(message)
-    return message
 
 
-async def _send_subsequent_message(
+async def _send_subsequent_payload(
     db: DbSession,
     identity: Identity,
     contact: Contact,
     session_row: SessionRow,
-    body: str,
-) -> Message:
+    payload: bytes,
+) -> None:
     ratchet = Ratchet.restore(session_row.state)
     if session_row.initiated_by_us:
         ad = _associated_data(
@@ -295,9 +310,20 @@ async def _send_subsequent_message(
             responder_pub=identity.identity_public_key,
         )
 
-    wire = await ratchet.encrypt(body.encode("utf-8"), ad)
+    wire = await ratchet.encrypt(payload, ad)
     envelope = _build_envelope(wire=wire)
 
+    _post_envelope(identity, contact, envelope)
+
+    session_row.state = ratchet.serialize()
+    session_row.updated_at = _utcnow()
+    db.add(session_row)
+    db.commit()
+
+
+def _post_envelope(
+    identity: Identity, contact: Contact, envelope: dict[str, Any]
+) -> None:
     try:
         relay_post_message(
             to_username=contact.username,
@@ -325,30 +351,20 @@ async def _send_subsequent_message(
             detail=f"relay_rejected:{error.status_code}",
         ) from error
 
-    session_row.state = ratchet.serialize()
-    session_row.updated_at = _utcnow()
-    db.add(session_row)
 
-    now = _utcnow()
-    message = Message(
-        contact_id=contact.id,
-        direction="outgoing",
-        body=body,
-        status="sent",
-        sent_at=now,
-    )
-    db.add(message)
-    db.commit()
-    db.refresh(message)
-    return message
-
-
-async def _consume_initial_envelope(
+async def _decrypt_initial_envelope(
     db: DbSession,
     identity: Identity,
     pending: PendingRelayMessage,
-) -> str:
-    """Return the textual reason if the message is dropped, empty if decrypted."""
+) -> Tuple[Optional[Contact], Optional[bytes], str]:
+    """Decrypt an initial 1:1 envelope. Returns (contact, plaintext, reason).
+
+    On success returns (contact, plaintext_bytes, ""). The caller is
+    responsible for dispatching the plaintext (which is JSON-wrapped).
+    On failure returns (None, None, reason). Side effects (Session row,
+    auto-created Contact, OPK consumption) all happen here regardless of
+    payload kind because they are part of the X3DH handshake itself.
+    """
     envelope = pending.envelope
     x3dh = envelope.get("x3dh") or {}
     sender_ik_pub = bytes.fromhex(x3dh["identity_public_key"])
@@ -360,14 +376,14 @@ async def _consume_initial_envelope(
     if opk_id is not None:
         opk_row = db.exec(select(PreKey).where(PreKey.key_id == opk_id)).first()
         if opk_row is None or opk_row.consumed_at is not None:
-            return f"opk_unavailable:{opk_id}"
+            return None, None, f"opk_unavailable:{opk_id}"
         opk_priv = opk_row.private_key
 
     spk = db.exec(
         select(SignedPreKey).where(SignedPreKey.retired_at.is_(None))  # type: ignore[union-attr]
     ).first()
     if spk is None:
-        return "signed_prekey_missing"
+        return None, None, "signed_prekey_missing"
 
     shared_secret = derive_passive(
         own_identity_private=identity.identity_private_key,
@@ -391,7 +407,7 @@ async def _consume_initial_envelope(
         )
     except Exception as error:  # pragma: no cover - defensive
         log.warning("start_passive failed for %s: %s", pending.from_username, error)
-        return f"start_passive_failed:{type(error).__name__}"
+        return None, None, f"start_passive_failed:{type(error).__name__}"
 
     contact = db.exec(
         select(Contact).where(Contact.username == pending.from_username)
@@ -405,7 +421,7 @@ async def _consume_initial_envelope(
         db.add(contact)
         db.flush()
     elif contact.identity_public_key != sender_ik_pub:
-        return f"identity_mismatch:{pending.from_username}"
+        return None, None, f"identity_mismatch:{pending.from_username}"
 
     existing_session = db.exec(
         select(SessionRow).where(SessionRow.contact_id == contact.id)
@@ -428,34 +444,25 @@ async def _consume_initial_envelope(
         opk_row.consumed_at = _utcnow()
         db.add(opk_row)
 
-    db.add(
-        Message(
-            contact_id=contact.id,
-            direction="incoming",
-            body=plaintext.decode("utf-8"),
-            status="received",
-            received_at=pending.received_at,
-        )
-    )
-    return ""
+    return contact, plaintext, ""
 
 
-async def _consume_subsequent_envelope(
+async def _decrypt_subsequent_envelope(
     db: DbSession,
     identity: Identity,
     pending: PendingRelayMessage,
-) -> str:
+) -> Tuple[Optional[Contact], Optional[bytes], str]:
     contact = db.exec(
         select(Contact).where(Contact.username == pending.from_username)
     ).first()
     if contact is None:
-        return f"unknown_sender:{pending.from_username}"
+        return None, None, f"unknown_sender:{pending.from_username}"
 
     session_row = db.exec(
         select(SessionRow).where(SessionRow.contact_id == contact.id)
     ).first()
     if session_row is None:
-        return f"no_session_for:{pending.from_username}"
+        return None, None, f"no_session_for:{pending.from_username}"
 
     ratchet = Ratchet.restore(session_row.state)
     if session_row.initiated_by_us:
@@ -474,22 +481,256 @@ async def _consume_subsequent_envelope(
         plaintext = await ratchet.decrypt(wire, ad)
     except Exception as error:  # noqa: BLE001 - we surface the failure reason
         log.warning("decrypt failed from %s: %s", pending.from_username, error)
-        return f"decrypt_failed:{type(error).__name__}"
+        return None, None, f"decrypt_failed:{type(error).__name__}"
 
     session_row.state = ratchet.serialize()
     session_row.updated_at = _utcnow()
     db.add(session_row)
 
+    return contact, plaintext, ""
+
+
+# ── JSON envelope dispatch ──────────────────────────────────────────────────
+
+
+def _dispatch_decrypted_payload(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    plaintext_bytes: bytes,
+    received_at: datetime,
+) -> str:
+    """Parse the JSON wrapper around the 1:1 plaintext and route by kind.
+
+    Plaintext that does not parse as JSON or lacks `kind` is treated as
+    a legacy user_message body for backward compatibility.
+    """
+    try:
+        text = plaintext_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return "decode_failed"
+
+    decoded: Optional[Any] = None
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        decoded = None
+
+    if isinstance(decoded, dict) and isinstance(decoded.get("kind"), str):
+        kind = decoded["kind"]
+        if kind == KIND_USER_MESSAGE:
+            body = decoded.get("body")
+            if not isinstance(body, str):
+                return "user_message_missing_body"
+            db.add(
+                Message(
+                    contact_id=contact.id,
+                    direction="incoming",
+                    body=body,
+                    status="received",
+                    received_at=received_at,
+                )
+            )
+            return ""
+        if kind == KIND_SKDM:
+            return _process_skdm(db, identity, contact, decoded)
+        if kind == KIND_CHANNEL_MESSAGE:
+            return _process_channel_message(
+                db, identity, contact, decoded, received_at
+            )
+        return f"unknown_envelope_kind:{kind}"
+
+    # Legacy plain text — accept as a user message.
     db.add(
         Message(
             contact_id=contact.id,
             direction="incoming",
-            body=plaintext.decode("utf-8"),
+            body=text,
             status="received",
-            received_at=pending.received_at,
+            received_at=received_at,
         )
     )
     return ""
+
+
+def _process_skdm(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    workspace_id = payload.get("workspace_id")
+    workspace_name = payload.get("workspace_name") or "Sin nombre"
+    workspace_owner = payload.get("workspace_owner_username")
+    channel_id = payload.get("channel_id")
+    channel_name = payload.get("channel_name") or "general"
+    distribution = payload.get("distribution")
+
+    if not (
+        isinstance(workspace_id, str)
+        and isinstance(channel_id, str)
+        and isinstance(workspace_owner, str)
+        and isinstance(distribution, dict)
+    ):
+        return "skdm_missing_fields"
+
+    try:
+        skd = SenderKeyDistribution.from_dict(distribution)
+    except (KeyError, ValueError, TypeError):
+        return "skdm_invalid_distribution"
+
+    workspace = db.get(Workspace, workspace_id)
+    if workspace is None:
+        workspace = Workspace(
+            id=workspace_id,
+            name=workspace_name,
+            owner_username=workspace_owner,
+        )
+        db.add(workspace)
+        db.flush()
+
+    _ensure_workspace_member(db, workspace_id, identity.username, role="member")
+    _ensure_workspace_member(
+        db, workspace_id, workspace_owner, role="owner"
+    )
+    if contact.username != workspace_owner:
+        _ensure_workspace_member(
+            db, workspace_id, contact.username, role="member"
+        )
+
+    channel = db.get(Channel, channel_id)
+    if channel is None:
+        channel = Channel(
+            id=channel_id,
+            workspace_id=workspace_id,
+            name=channel_name,
+            created_by_username=contact.username,
+        )
+        db.add(channel)
+        db.flush()
+
+    _ensure_channel_member(db, channel_id, identity.username)
+    _ensure_channel_member(db, channel_id, contact.username)
+    if workspace_owner not in (identity.username, contact.username):
+        _ensure_channel_member(db, channel_id, workspace_owner)
+
+    existing = db.exec(
+        select(PeerChannelKey).where(
+            PeerChannelKey.channel_id == channel_id,
+            PeerChannelKey.sender_username == contact.username,
+            PeerChannelKey.distribution_id == skd.distribution_id,
+        )
+    ).first()
+    if existing is None:
+        receiver_state = receiver_from_distribution(skd)
+        db.add(
+            PeerChannelKey(
+                channel_id=channel_id,
+                sender_username=contact.username,
+                distribution_id=skd.distribution_id,
+                state_json=json.dumps(receiver_state.to_dict()).encode("utf-8"),
+            )
+        )
+    return ""
+
+
+def _process_channel_message(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+    received_at: datetime,
+) -> str:
+    channel_id = payload.get("channel_id")
+    ciphertext_dict = payload.get("ciphertext")
+    if not (isinstance(channel_id, str) and isinstance(ciphertext_dict, dict)):
+        return "channel_message_missing_fields"
+
+    try:
+        ciphertext = GroupCiphertext.from_dict(ciphertext_dict)
+    except (KeyError, ValueError, TypeError):
+        return "channel_message_invalid_ciphertext"
+
+    channel = db.get(Channel, channel_id)
+    if channel is None:
+        return f"unknown_channel:{channel_id}"
+
+    pck = db.exec(
+        select(PeerChannelKey).where(
+            PeerChannelKey.channel_id == channel_id,
+            PeerChannelKey.sender_username == contact.username,
+            PeerChannelKey.distribution_id == ciphertext.distribution_id,
+        )
+    ).first()
+    if pck is None:
+        return f"missing_sender_key:{contact.username}:{ciphertext.distribution_id.hex()}"
+
+    receiver_state = ReceiverState.from_dict(
+        json.loads(pck.state_json.decode("utf-8"))
+    )
+    associated_data = _channel_associated_data(channel_id, contact.username)
+
+    try:
+        plaintext = decrypt_group(receiver_state, ciphertext, associated_data)
+    except (
+        GroupAuthenticationFailed,
+        GroupDecryptionFailed,
+        GroupKeyUnavailable,
+        GroupOutOfOrder,
+    ) as error:
+        log.warning("group decrypt failed: %s", error)
+        return f"group_decrypt_failed:{type(error).__name__}"
+
+    pck.state_json = json.dumps(receiver_state.to_dict()).encode("utf-8")
+    pck.updated_at = _utcnow()
+    db.add(pck)
+
+    db.add(
+        ChannelMessage(
+            channel_id=channel_id,
+            sender_username=contact.username,
+            direction="incoming",
+            body=plaintext.decode("utf-8", errors="replace"),
+            distribution_id=ciphertext.distribution_id,
+            iteration=ciphertext.iteration,
+            received_at=received_at,
+        )
+    )
+    return ""
+
+
+def _ensure_workspace_member(
+    db: DbSession, workspace_id: str, username: str, *, role: str
+) -> None:
+    existing = db.exec(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.username == username,
+        )
+    ).first()
+    if existing is None:
+        db.add(
+            WorkspaceMember(
+                workspace_id=workspace_id, username=username, role=role
+            )
+        )
+
+
+def _ensure_channel_member(
+    db: DbSession, channel_id: str, username: str
+) -> None:
+    existing = db.exec(
+        select(ChannelMember).where(
+            ChannelMember.channel_id == channel_id,
+            ChannelMember.username == username,
+        )
+    ).first()
+    if existing is None:
+        db.add(ChannelMember(channel_id=channel_id, username=username))
+
+
+def _channel_associated_data(channel_id: str, sender_username: str) -> bytes:
+    return f"channel:{channel_id}:{sender_username}".encode("utf-8")
 
 
 @router.get("/{username}/messages", response_model=list[MessagePublic])
@@ -519,16 +760,22 @@ async def send_message(
     identity = _require_identity(db)
     contact = _contact_or_404(db, username)
 
-    session_row = db.exec(
-        select(SessionRow).where(SessionRow.contact_id == contact.id)
-    ).first()
+    wrapped = json.dumps(
+        {"kind": KIND_USER_MESSAGE, "body": payload.body}
+    ).encode("utf-8")
+    await send_one_to_one_payload(db, identity, contact, wrapped)
 
-    if session_row is None:
-        message = await _send_initial_message(db, identity, contact, payload.body)
-    else:
-        message = await _send_subsequent_message(
-            db, identity, contact, session_row, payload.body
-        )
+    now = _utcnow()
+    message = Message(
+        contact_id=contact.id,
+        direction="outgoing",
+        body=payload.body,
+        status="sent",
+        sent_at=now,
+    )
+    db.add(message)
+    db.commit()
+    db.refresh(message)
     return _to_message_public(message)
 
 
@@ -567,12 +814,23 @@ async def pull_messages(
     for item in pending:
         envelope = item.envelope
         if envelope.get("x3dh"):
-            reason = await _consume_initial_envelope(db, identity, item)
+            contact, plaintext, reason = await _decrypt_initial_envelope(
+                db, identity, item
+            )
         else:
-            reason = await _consume_subsequent_envelope(db, identity, item)
-        if reason:
+            contact, plaintext, reason = await _decrypt_subsequent_envelope(
+                db, identity, item
+            )
+        if reason or contact is None or plaintext is None:
             skipped += 1
-            reasons.append(reason)
+            reasons.append(reason or "decrypt_unknown_failure")
+            continue
+        dispatch_reason = _dispatch_decrypted_payload(
+            db, identity, contact, plaintext, item.received_at
+        )
+        if dispatch_reason:
+            skipped += 1
+            reasons.append(dispatch_reason)
         else:
             decrypted += 1
     db.commit()
