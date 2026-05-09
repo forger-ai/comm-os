@@ -33,10 +33,20 @@ from sqlmodel import SQLModel  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def reset_db() -> Iterator[None]:
+    _drop_fts(engine)
     SQLModel.metadata.drop_all(engine)
     init_app_db()
     yield
+    _drop_fts(engine)
     SQLModel.metadata.drop_all(engine)
+
+
+def _drop_fts(engine_obj) -> None:
+    """The FTS5 virtual table is not in SQLModel metadata, drop it explicitly."""
+    from sqlalchemy import text as _sql_text
+
+    with engine_obj.begin() as conn:
+        conn.execute(_sql_text("DROP TABLE IF EXISTS message_search"))
 
 
 @pytest.fixture

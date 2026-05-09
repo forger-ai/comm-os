@@ -40,7 +40,97 @@ def _migrate_identity_seed() -> None:
             conn.execute(text("ALTER TABLE identity ADD COLUMN seed BLOB"))
 
 
+def _migrate_message_search() -> None:
+    """Create the FTS5 virtual table that backs local full-text search.
+
+    Indexes the bodies of 1:1 and channel messages. Triggers keep the
+    index in sync with the source tables. On first creation, backfills
+    from existing message rows so search works without reindexing.
+    """
+    with engine.begin() as conn:
+        existing = conn.execute(
+            text(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table' AND name='message_search'"
+            )
+        ).fetchone()
+        if existing:
+            return
+
+        conn.execute(
+            text(
+                "CREATE VIRTUAL TABLE message_search USING fts5("
+                "body, kind UNINDEXED, ref_id UNINDEXED"
+                ")"
+            )
+        )
+
+        # 1:1 messages — table name is `message`.
+        conn.execute(
+            text(
+                "CREATE TRIGGER message_search_msg_ai AFTER INSERT ON message "
+                "BEGIN INSERT INTO message_search(body, kind, ref_id) "
+                "VALUES (NEW.body, '1to1', NEW.id); END"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TRIGGER message_search_msg_au AFTER UPDATE ON message "
+                "BEGIN UPDATE message_search SET body = NEW.body "
+                "WHERE kind = '1to1' AND ref_id = NEW.id; END"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TRIGGER message_search_msg_ad AFTER DELETE ON message "
+                "BEGIN DELETE FROM message_search "
+                "WHERE kind = '1to1' AND ref_id = OLD.id; END"
+            )
+        )
+
+        # Channel messages — table name is `channelmessage`.
+        conn.execute(
+            text(
+                "CREATE TRIGGER message_search_chan_ai "
+                "AFTER INSERT ON channelmessage "
+                "BEGIN INSERT INTO message_search(body, kind, ref_id) "
+                "VALUES (NEW.body, 'channel', NEW.id); END"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TRIGGER message_search_chan_au "
+                "AFTER UPDATE ON channelmessage "
+                "BEGIN UPDATE message_search SET body = NEW.body "
+                "WHERE kind = 'channel' AND ref_id = NEW.id; END"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TRIGGER message_search_chan_ad "
+                "AFTER DELETE ON channelmessage "
+                "BEGIN DELETE FROM message_search "
+                "WHERE kind = 'channel' AND ref_id = OLD.id; END"
+            )
+        )
+
+        # Backfill from existing rows (no-op on a fresh install).
+        conn.execute(
+            text(
+                "INSERT INTO message_search(body, kind, ref_id) "
+                "SELECT body, '1to1', id FROM message"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO message_search(body, kind, ref_id) "
+                "SELECT body, 'channel', id FROM channelmessage"
+            )
+        )
+
+
 def init_app_db() -> None:
     init_db()
     _migrate_session_initiated_by_us()
     _migrate_identity_seed()
+    _migrate_message_search()

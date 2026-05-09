@@ -49,6 +49,7 @@ import {
 } from "./api/identity";
 import { ChannelConversationView } from "./components/ChannelConversationView";
 import { ConversationView } from "./components/ConversationView";
+import { SearchPanel } from "./components/SearchPanel";
 import { WorkspaceDetail } from "./components/WorkspaceDetail";
 import { WorkspacesPanel } from "./components/WorkspacesPanel";
 import { ChannelPublic, WorkspacePublic } from "./api/workspaces";
@@ -57,7 +58,7 @@ const USERNAME_PATTERN = /^[a-z0-9_]{3,32}$/;
 
 type InitializedIdentity = Extract<IdentityState, { initialized: true }>;
 
-type Tab = "contacts" | "workspaces";
+type Tab = "contacts" | "workspaces" | "search";
 
 export default function App() {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
@@ -131,6 +132,7 @@ export default function App() {
             >
               <Tab value="contacts" label="Contactos" />
               <Tab value="workspaces" label="Espacios" />
+              <Tab value="search" label="Buscar" />
             </Tabs>
 
             {tab === "contacts" &&
@@ -165,6 +167,8 @@ export default function App() {
               ) : (
                 <WorkspacesPanel onOpenWorkspace={setOpenWorkspace} />
               ))}
+
+            {tab === "search" && <SearchPanel />}
           </Stack>
         )}
       </Stack>

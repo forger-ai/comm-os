@@ -8,11 +8,12 @@ from app.routers.channel_messages import router as channel_messages_router
 from app.routers.contacts import router as contacts_router
 from app.routers.conversations import router as conversations_router
 from app.routers.identity import router as identity_router
+from app.routers.search import router as search_router
 from app.routers.workspaces import router as workspaces_router
 
 app = FastAPI(
     title="CommOs API",
-    version="0.2.4",
+    version="0.3.0",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
@@ -32,6 +33,7 @@ app.include_router(contacts_router, prefix="/api")
 app.include_router(conversations_router, prefix="/api")
 app.include_router(workspaces_router, prefix="/api")
 app.include_router(channel_messages_router, prefix="/api")
+app.include_router(search_router, prefix="/api")
 
 
 @app.on_event("startup")

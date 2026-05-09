@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + Fase 2 channel messaging operational (v0.2.2). 1:1 and channel conversations both work end-to-end. Channel messages encrypt with Sender Keys and ride 1:1 Double Ratchet sessions to fan out to each member. Workspace and channel data auto-create on the receiver side from the SKDM metadata. Files and full-text search (Fase 3) remain planned. Multi-device sync, key rotation on member removal, and relay fan-out are open follow-ups.
+- status: Fase 1 complete + Fase 2 complete + Fase 3 search landed (v0.3.0). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments (the rest of Fase 3) are still planned. Multi-device sync and relay fan-out are open follow-ups.
 
 ## Functional Goal
 
@@ -130,6 +130,7 @@ These are internal tools. Do not present them as user-facing steps unless the us
 - `app.routers.conversations` — orchestrates X3DH + Double Ratchet + relay for sending, pulling, and listing messages.
 - `app.routers.workspaces` — workspace and channel CRUD plus member management. Validates that workspace members are either the local identity or a known contact, and channel members are a subset of workspace members.
 - `app.routers.channel_messages` — channel send and history. The send endpoint mints or loads the local sender-key state, fans out an SKDM to every channel member that has not yet received the current distribution, encrypts the body with the channel's sender key, and ships the ciphertext 1:1 to every peer.
+- `app.routers.search` — local full-text search backed by a SQLite FTS5 virtual table that triggers keep in sync with `message` (1:1) and `channelmessage` rows. Returns hits with workspace/channel or contact context plus an FTS5 snippet with `<mark>` highlights.
 - `app.routers.conversations` also dispatches incoming envelopes by kind: `user_message` becomes a 1:1 message row, `skdm` installs a peer channel key (and auto-creates the workspace/channel/membership rows on the receiver side), and `channel_message` decrypts with the matching peer key into a `ChannelMessage` row.
 
 ### Local Backend Commands

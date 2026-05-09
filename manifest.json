@@ -1,8 +1,19 @@
 {
   "name": "comm-os",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.3.0",
+      "summary": "Starts Fase 3 with local full-text search across 1:1 and channel history.",
+      "changes": [
+        "Adds a SQLite FTS5 virtual table (message_search) backed by triggers that mirror inserts, updates, and deletes from message and channelmessage. Backfills from existing rows on first migration so the index works without manual reindexing.",
+        "Adds GET /api/search?q=...&limit=... that runs an FTS5 MATCH, hydrates each hit with conversation context (contact for 1:1, channel + workspace for group), and returns an FTS5 snippet with <mark> highlights.",
+        "Sanitizes user queries into prefix-match tokens so casual queries like 'presupuesto Q2!' do not blow up FTS syntax.",
+        "Adds a third app tab Buscar with a debounced search input, snippet rendering with mark highlights, and per-hit metadata (channel, workspace, sender).",
+        "Backed by 12 new pytest cases (118 total, all green) covering hit shape, prefix match, multi-token AND, limit, query sanitization, trigger reaction to delete and update, both kinds in one query, and empty / whitespace queries."
+      ]
+    },
     {
       "version": "0.2.4",
       "summary": "Rotates the local sender key on member removal (forward secrecy).",
