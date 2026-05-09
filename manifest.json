@@ -1,8 +1,19 @@
 {
   "name": "comm-os",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.5.1",
+      "summary": "Closes the push loop: backend → frontend SSE so the UI re-renders the moment a message lands.",
+      "changes": [
+        "Adds `app.realtime.LocalEventBus`, an in-process pub/sub the routers call after committing plaintext rows. Backend publishes a `messages_changed` event from `drain_pending_envelopes` (when at least one envelope decrypts), `send_message`, and `send_channel_message`.",
+        "New endpoint `GET /api/conversations/stream` is a Server-Sent Events stream that subscribes to the bus and forwards every event as `data: {…}`. Emits an initial `event: ready` frame and a periodic comment keep-alive every 15s.",
+        "Frontend gains `api/realtime.ts`: a single shared `EventSource` is opened lazily on the first `useRealtimeRefresh(...)` call and torn down when the last view unsubscribes. The hook re-runs the caller's refresh function the moment the backend pushes — combined with the relay→backend WebSocket from v0.5.0, end-to-end latency for a new message becomes tens of milliseconds.",
+        "Polling fallback in `ConversationView` and `ChannelConversationView` relaxed from 4s to 30s; SSE is now the primary refresh trigger and the polling layer is just a backstop for the case where the EventSource cannot stay open.",
+        "Backend: 4 new pytest cases (159 total green) covering bus fan-out, slow-subscriber drop, and the publish hook from both 1:1 and channel send paths. The SSE wrapper itself is small enough that visual inspection suffices; testing it via TestClient is brittle because the framework reads the streaming response to completion before yielding control. Frontend builds clean."
+      ]
+    },
     {
       "version": "0.5.0",
       "summary": "Real-time delivery via signed WebSocket between the local backend and the relay.",

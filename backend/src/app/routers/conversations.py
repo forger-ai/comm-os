@@ -18,7 +18,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 from pydantic import BaseModel, Field
@@ -43,6 +44,7 @@ from app.crypto import (
     start_passive,
 )
 from app.database import get_session
+from app.realtime import local_event_bus, publish_messages_changed
 from app.models import (
     Attachment,
     Channel,
@@ -1119,6 +1121,7 @@ async def send_message(
 
     db.commit()
     db.refresh(message)
+    publish_messages_changed(scope="1to1", contact_username=username)
     return _to_message_public(message, db)
 
 
@@ -1161,6 +1164,9 @@ async def drain_pending_envelopes(
             decrypted += 1
     db.commit()
 
+    if decrypted > 0:
+        publish_messages_changed(scope="any")
+
     return PullSummary(decrypted=decrypted, skipped=skipped, reasons=reasons)
 
 
@@ -1192,3 +1198,53 @@ async def pull_messages(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"relay_rejected:{error.status_code}",
         ) from error
+
+
+# ── Server-Sent Events stream for the frontend ──────────────────────────────
+
+
+@router.get("/stream")
+async def stream_events(request: Request) -> StreamingResponse:
+    """Long-lived Server-Sent Events stream for the local frontend.
+
+    Whenever the local DB acquires new plaintext rows (via the WS push
+    consumer's drain, or via a send-side commit), the bus publishes a
+    `messages_changed` event and any open EventSource forwards it as
+    an SSE frame. Clients can react by re-fetching the visible view —
+    no polling required.
+
+    Emits an initial `ready` event so the frontend can detect the
+    stream is open without waiting for activity, and a periodic
+    comment line as keep-alive so middleboxes don't time the
+    connection out during quiet periods.
+    """
+    import asyncio as _asyncio
+
+    queue = await local_event_bus.subscribe()
+
+    async def event_gen():
+        try:
+            yield "event: ready\ndata: {}\n\n"
+            keepalive_seconds = 15.0
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await _asyncio.wait_for(
+                        queue.get(), timeout=keepalive_seconds
+                    )
+                except _asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"data: {json.dumps(event)}\n\n"
+        finally:
+            await local_event_bus.unsubscribe(queue)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

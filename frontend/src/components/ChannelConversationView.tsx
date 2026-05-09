@@ -24,6 +24,7 @@ import {
 } from "../api/channelMessages";
 import { ApiError } from "../api/client";
 import { pullMessages } from "../api/conversations";
+import { useRealtimeRefresh } from "../api/realtime";
 import { ChannelPublic } from "../api/workspaces";
 import {
   AttachmentComposer,
@@ -32,7 +33,9 @@ import {
   PendingAttachment,
 } from "./AttachmentControls";
 
-const POLL_INTERVAL_MS = 4000;
+// SSE delivers the live signal; polling is now only a backstop for the
+// case where the EventSource cannot stay open.
+const POLL_INTERVAL_MS = 30000;
 
 let _tempIdCounter = 0;
 const nextTempId = () => `pa-ch-${Date.now()}-${++_tempIdCounter}`;
@@ -112,6 +115,13 @@ export function ChannelConversationView({
       window.clearInterval(handle);
     };
   }, [pullAndRefresh]);
+
+  // Live refresh on backend push.
+  useRealtimeRefresh(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
 
   useEffect(() => {
     if (scrollRef.current) {

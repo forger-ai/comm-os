@@ -390,6 +390,9 @@ async def send_channel_message(
     db.commit()
     db.refresh(message)
 
+    from app.realtime import publish_messages_changed
+    publish_messages_changed(scope="channel", channel_id=channel.id)
+
     return ChannelSendSummary(
         message=_to_public(message, db),
         delivered_to=delivered_to,

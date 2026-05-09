@@ -23,6 +23,7 @@ import {
   pullMessages,
   sendMessage,
 } from "../api/conversations";
+import { useRealtimeRefresh } from "../api/realtime";
 import {
   AttachmentComposer,
   FileDropZone,
@@ -30,7 +31,10 @@ import {
   PendingAttachment,
 } from "./AttachmentControls";
 
-const POLL_INTERVAL_MS = 4000;
+// SSE delivers the live signal; polling is now only a backstop for the
+// case where the EventSource cannot stay open (e.g. the backend is mid
+// hot-reload). We keep it generous so it doesn't spam the relay.
+const POLL_INTERVAL_MS = 30000;
 
 let _tempIdCounter = 0;
 const nextTempId = () => `pa-${Date.now()}-${++_tempIdCounter}`;
@@ -106,6 +110,14 @@ export function ConversationView({
       window.clearInterval(handle);
     };
   }, [pullAndRefresh]);
+
+  // Live refresh on backend push: any time the local DB acquires new
+  // rows the SSE stream nudges us to re-render the visible thread.
+  useRealtimeRefresh(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
 
   useEffect(() => {
     if (scrollRef.current) {
