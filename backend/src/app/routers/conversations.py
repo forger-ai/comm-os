@@ -138,15 +138,39 @@ def _credentials(identity: Identity) -> RelayCredentials:
 
 
 def _contact_or_404(db: DbSession, username: str) -> Contact:
-    contact = db.exec(
-        select(Contact).where(Contact.username == username)
-    ).first()
-    if contact is None:
+    """Return the *primary* (lowest-device-id) contact row for a username.
+
+    Useful when a single anchor row is needed (e.g., to FK a Message
+    into local history). For fan-out callers, use `_peer_contacts_or_404`
+    instead — that returns every device row.
+    """
+    rows = _peer_contacts_or_404(db, username)
+    return rows[0]
+
+
+def _peer_contacts_or_404(db: DbSession, username: str) -> list[Contact]:
+    """Return every device row for `username`, ordered by device_id."""
+    rows = db.exec(
+        select(Contact)
+        .where(Contact.username == username)
+        .order_by(Contact.device_id.asc())  # type: ignore[union-attr]
+    ).all()
+    if not rows:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="contact_not_found",
         )
-    return contact
+    return list(rows)
+
+
+def _peer_contact_for_device(
+    db: DbSession, username: str, device_id: int
+) -> Optional[Contact]:
+    return db.exec(
+        select(Contact)
+        .where(Contact.username == username)
+        .where(Contact.device_id == device_id)
+    ).first()
 
 
 def _associated_data(*, initiator_pub: bytes, responder_pub: bytes) -> bytes:
@@ -313,7 +337,9 @@ async def _send_initial_payload(
     payload: bytes,
 ) -> None:
     try:
-        bundle: FetchedBundle = relay_fetch_bundle(contact.username)
+        bundle: FetchedBundle = relay_fetch_bundle(
+            contact.username, device_id=contact.device_id
+        )
     except RelayBundleNotFound as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -428,6 +454,7 @@ def _post_envelope(
     try:
         relay_post_message(
             to_username=contact.username,
+            to_device_id=contact.device_id,
             envelope=envelope,
             auth=_credentials(identity),
         )
@@ -510,12 +537,13 @@ async def _decrypt_initial_envelope(
         log.warning("start_passive failed for %s: %s", pending.from_username, error)
         return None, None, f"start_passive_failed:{type(error).__name__}"
 
-    contact = db.exec(
-        select(Contact).where(Contact.username == pending.from_username)
-    ).first()
+    contact = _peer_contact_for_device(
+        db, pending.from_username, pending.from_device_id
+    )
     if contact is None:
         contact = Contact(
             username=pending.from_username,
+            device_id=pending.from_device_id,
             display_name=pending.from_username,
             identity_public_key=sender_ik_pub,
         )
@@ -553,9 +581,9 @@ async def _decrypt_subsequent_envelope(
     identity: Identity,
     pending: PendingRelayMessage,
 ) -> Tuple[Optional[Contact], Optional[bytes], str]:
-    contact = db.exec(
-        select(Contact).where(Contact.username == pending.from_username)
-    ).first()
+    contact = _peer_contact_for_device(
+        db, pending.from_username, pending.from_device_id
+    )
     if contact is None:
         return None, None, f"unknown_sender:{pending.from_username}"
 
@@ -862,10 +890,11 @@ def list_messages(
     username: str,
     db: DbSession = Depends(get_session),
 ) -> list[MessagePublic]:
-    contact = _contact_or_404(db, username)
+    contacts = _peer_contacts_or_404(db, username)
+    contact_ids = [c.id for c in contacts]
     rows = db.exec(
         select(Message)
-        .where(Message.contact_id == contact.id)
+        .where(Message.contact_id.in_(contact_ids))  # type: ignore[union-attr]
         .order_by(Message.created_at.asc())
     ).all()
     return [_to_message_public(m, db) for m in rows]
@@ -882,7 +911,7 @@ async def send_message(
     db: DbSession = Depends(get_session),
 ) -> MessagePublic:
     identity = _require_identity(db)
-    contact = _contact_or_404(db, username)
+    peers = _peer_contacts_or_404(db, username)
 
     if not payload.body.strip() and not payload.attachment_ids:
         raise HTTPException(
@@ -899,11 +928,21 @@ async def send_message(
             "attachments": _envelope_attachments(attachments),
         }
     ).encode("utf-8")
-    await send_one_to_one_payload(db, identity, contact, wrapped)
 
+    # Fan out independently to every peer device. Each device has its
+    # own session and its own ratchet state, so a transient relay error
+    # against one device must not abort the others. The first
+    # non-recoverable HTTP error still propagates so the UI surfaces
+    # something meaningful — multi-device retry is a follow-up.
+    for peer in peers:
+        await send_one_to_one_payload(db, identity, peer, wrapped)
+
+    # Anchor the local history row on the canonical (lowest-device-id)
+    # contact so the user sees one entry regardless of fan-out width.
+    primary = peers[0]
     now = _utcnow()
     message = Message(
-        contact_id=contact.id,
+        contact_id=primary.id,
         direction="outgoing",
         body=payload.body,
         status="sent",

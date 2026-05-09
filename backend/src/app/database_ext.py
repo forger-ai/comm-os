@@ -58,6 +58,58 @@ def _migrate_identity_device_id() -> None:
             )
 
 
+def _migrate_contact_device_id() -> None:
+    """Convert `contact` from username-unique to (username, device_id)-unique.
+
+    Older databases declared `contact.username` as UNIQUE on its own.
+    Multi-device fan-out (Fase B) needs one Contact row per peer
+    device, so the unique key shifts to `(username, device_id)`.
+
+    This migration:
+    1. Adds the `device_id` column (default 1) for legacy rows.
+    2. Drops the old `ix_contact_username` UNIQUE index if present.
+    3. Creates a non-unique index on `username` so lookups by username
+       stay fast.
+    4. Creates the new `uq_contact_username_device_id` UNIQUE index.
+    Each step is idempotent: re-running on an already-migrated DB is a
+    no-op.
+    """
+    with engine.begin() as conn:
+        rows = conn.execute(text("PRAGMA table_info(contact)")).fetchall()
+        if not rows:
+            return  # contact table not created yet — nothing to migrate
+        names = {row[1] for row in rows}
+        if "device_id" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE contact "
+                    "ADD COLUMN device_id INTEGER NOT NULL DEFAULT 1"
+                )
+            )
+
+        existing_indexes = {
+            row[1]
+            for row in conn.execute(text("PRAGMA index_list(contact)")).fetchall()
+        }
+        if "ix_contact_username" in existing_indexes:
+            conn.execute(text("DROP INDEX ix_contact_username"))
+        if "ix_contact_username_lookup" not in existing_indexes:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_contact_username_lookup "
+                    "ON contact(username)"
+                )
+            )
+        if "uq_contact_username_device_id" not in existing_indexes:
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uq_contact_username_device_id "
+                    "ON contact(username, device_id)"
+                )
+            )
+
+
 def _migrate_message_search() -> None:
     """Create the FTS5 virtual table that backs local full-text search.
 
@@ -152,4 +204,5 @@ def init_app_db() -> None:
     _migrate_session_initiated_by_us()
     _migrate_identity_seed()
     _migrate_identity_device_id()
+    _migrate_contact_device_id()
     _migrate_message_search()

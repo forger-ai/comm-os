@@ -1,8 +1,21 @@
 {
   "name": "comm-os",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.4.1",
+      "summary": "Multi-device Fase B — fan-out to every peer device on 1:1 and channel sends.",
+      "changes": [
+        "`Contact` is now keyed on `(username, device_id)`. Adding a contact calls `relay.fetch_bundles(username)` and persists one row per registered device; the local UI groups by username and reports `device_count`.",
+        "`POST /api/conversations/{username}/messages` fans out: a separate Double Ratchet envelope is encrypted and posted for every peer device (and to the per-device queue on the relay via `to_device_id`). Local history shows one entry, anchored on the lowest-device-id Contact row.",
+        "`POST /api/channels/{id}/messages` fan-outs the channel ciphertext to every device of every channel peer, plus a fresh SKDM to each device that has not yet been bootstrapped under the current `distribution_id`. The `distributed_to` bookkeeping is now per `(username, device_id)`.",
+        "Receive-side dispatcher (`/api/conversations/pull`) uses `(from_username, from_device_id)` to look up or auto-create the matching peer Contact, so envelopes from device 1 and device 2 of the same peer install distinct sessions.",
+        "`DELETE /api/contacts/{username}` removes every device row plus the associated Sessions in one transaction.",
+        "Backend: 5 new pytest cases (143 total) covering two-device add, 1:1 fan-out, channel fan-out, no-repeat SKDM across devices, and remove-contact dropping every row. Existing 138 tests stay green with the migration to per-device storage.",
+        "No frontend change yet — the multi-device flow becomes user-visible when Fase C lands the second-own-device linking."
+      ]
+    },
     {
       "version": "0.4.0",
       "summary": "Multi-device foundation (Fase A) — per-device addressing on the relay wire format.",

@@ -73,8 +73,10 @@ def test_add_contact_fetches_and_persists(client, mock_relay):
     assert body["username"] == "bob_t"
     assert body["identity_public_key"] == bundle.identity_public_key.hex()
 
-    # The relay was queried exactly once.
-    assert mock_relay.fetch_bundle_calls == ["bob_t"]
+    # add_contact uses fetch_bundles (multi-device aware); the
+    # default mock wraps the single fetch_bundle_handler return into a
+    # one-device list so the call still goes through fetch_bundle_handler.
+    assert mock_relay.fetch_bundles_calls == ["bob_t"]
 
     listed = client.get("/api/contacts").json()
     assert len(listed) == 1

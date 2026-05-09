@@ -1,9 +1,14 @@
 """Contact management.
 
-Adding a contact fetches their published bundle from the relay, verifies
-the signed pre-key signature against the contact's signing key, and
-persists the public material locally. Establishing a Double Ratchet
-session happens later, when the first message is sent or received.
+Adding a contact fetches every published device bundle for the username
+from the relay, verifies each device's signed pre-key signature against
+its signing key, and persists one Contact row per device. Establishing
+a Double Ratchet session happens later, when the first message is sent
+or received against that specific device.
+
+Single-device peers produce one Contact row with `device_id=1`. The UI
+groups by username so a peer with two devices still shows up as one
+contact entry.
 """
 
 from __future__ import annotations
@@ -15,16 +20,17 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 from pydantic import BaseModel, Field
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from app.database import get_session
-from app.models import Contact, Identity
+from app.models import Contact, Identity, Session as SessionRow
 from app.relay_client import (
     FetchedBundle,
     RelayBundleNotFound,
     RelayError,
     RelayUnavailable,
     fetch_bundle as relay_fetch_bundle,
+    fetch_bundles as relay_fetch_bundles,
 )
 
 router = APIRouter(prefix="/contacts", tags=["contacts"])
@@ -41,15 +47,7 @@ class ContactPublic(BaseModel):
     display_name: Optional[str]
     identity_public_key: str
     added_at: datetime
-
-
-def _contact_to_public(contact: Contact) -> ContactPublic:
-    return ContactPublic(
-        username=contact.username,
-        display_name=contact.display_name,
-        identity_public_key=contact.identity_public_key.hex(),
-        added_at=contact.added_at,
-    )
+    device_count: int = 1
 
 
 def _verify_signed_prekey(bundle: FetchedBundle) -> None:
@@ -65,10 +63,30 @@ def _verify_signed_prekey(bundle: FetchedBundle) -> None:
         ) from error
 
 
+def _public_for_username(rows: list[Contact]) -> ContactPublic:
+    """Aggregate device rows for a single peer username into one public view.
+
+    Picks the lowest device_id row as the canonical entry (display_name +
+    primary identity public key + added_at) and reports the device count.
+    """
+    rows_sorted = sorted(rows, key=lambda c: c.device_id)
+    primary = rows_sorted[0]
+    return ContactPublic(
+        username=primary.username,
+        display_name=primary.display_name,
+        identity_public_key=primary.identity_public_key.hex(),
+        added_at=primary.added_at,
+        device_count=len(rows_sorted),
+    )
+
+
 @router.get("", response_model=list[ContactPublic])
 def list_contacts(session: Session = Depends(get_session)) -> list[ContactPublic]:
     rows = session.exec(select(Contact).order_by(Contact.added_at.asc())).all()
-    return [_contact_to_public(c) for c in rows]
+    grouped: dict[str, list[Contact]] = {}
+    for row in rows:
+        grouped.setdefault(row.username, []).append(row)
+    return [_public_for_username(devices) for devices in grouped.values()]
 
 
 @router.post(
@@ -101,8 +119,30 @@ def add_contact(
             detail="contact_already_exists",
         )
 
+    bundles = _fetch_peer_bundles(payload.username)
+    for bundle in bundles:
+        _verify_signed_prekey(bundle)
+
+    persisted: list[Contact] = []
+    for bundle in bundles:
+        contact = Contact(
+            username=bundle.username,
+            device_id=bundle.device_id,
+            display_name=bundle.display_name,
+            identity_public_key=bundle.identity_public_key,
+        )
+        session.add(contact)
+        persisted.append(contact)
+    session.commit()
+    for contact in persisted:
+        session.refresh(contact)
+    return _public_for_username(persisted)
+
+
+def _fetch_peer_bundles(username: str) -> list[FetchedBundle]:
+    """Wrap relay errors into HTTP errors and ensure at least one device."""
     try:
-        bundle = relay_fetch_bundle(payload.username)
+        bundles = relay_fetch_bundles(username)
     except RelayBundleNotFound as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -118,18 +158,12 @@ def add_contact(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"relay_rejected:{error.status_code}",
         ) from error
-
-    _verify_signed_prekey(bundle)
-
-    contact = Contact(
-        username=bundle.username,
-        display_name=bundle.display_name,
-        identity_public_key=bundle.identity_public_key,
-    )
-    session.add(contact)
-    session.commit()
-    session.refresh(contact)
-    return _contact_to_public(contact)
+    if not bundles:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="bundle_not_found_at_relay",
+        )
+    return bundles
 
 
 @router.delete(
@@ -140,13 +174,20 @@ def remove_contact(
     username: str,
     session: Session = Depends(get_session),
 ) -> None:
-    contact = session.exec(
+    rows = session.exec(
         select(Contact).where(Contact.username == username)
-    ).first()
-    if contact is None:
+    ).all()
+    if not rows:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="contact_not_found",
         )
-    session.delete(contact)
+    contact_ids = [r.id for r in rows]
+    # Drop all sessions associated with this peer's devices first to
+    # respect the FK on `session.contact_id`.
+    session.exec(
+        delete(SessionRow).where(SessionRow.contact_id.in_(contact_ids))  # type: ignore[union-attr]
+    )
+    for row in rows:
+        session.delete(row)
     session.commit()

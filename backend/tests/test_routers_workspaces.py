@@ -355,7 +355,8 @@ def test_remove_workspace_member_rotates_my_channel_keys(client, mock_relay):
     assert response.status_code == 201, response.text
     before = _read_my_channel_key(channel["id"])
     assert before is not None
-    assert before["distributed_to"] == ["bob_t"]
+    # Multi-device: distribution tracking is per (username, device_id).
+    assert before["distributed_to"] == ["bob_t:1"]
 
     # Remove bob from the workspace -> rotation on every channel.
     removed = client.delete(

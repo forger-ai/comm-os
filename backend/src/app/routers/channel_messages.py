@@ -212,9 +212,15 @@ async def send_channel_message(
             json.loads(mck.state_json.decode("utf-8"))
         )
 
-    distributed_to: set[str] = set(
-        json.loads(mck.distributed_to_json.decode("utf-8") or "[]")
-    )
+    # `distributed_to` tracks which `(peer_username, device_id)` tuples
+    # have already received an SKDM for this distribution_id. The on-disk
+    # format used to be bare usernames (pre-Fase B); migrate those at
+    # read time to `username:1` so single-device peers stay in sync.
+    raw_distributed = json.loads(mck.distributed_to_json.decode("utf-8") or "[]")
+    distributed_to: set[str] = set()
+    for entry in raw_distributed:
+        if isinstance(entry, str):
+            distributed_to.add(entry if ":" in entry else f"{entry}:1")
 
     # Build the SKDM template BEFORE encrypting so it captures the chain
     # at the iteration the recipient should bootstrap from.
@@ -264,38 +270,52 @@ async def send_channel_message(
     skipped: list[str] = []
 
     for peer_username in peers:
-        contact = db.exec(
-            select(Contact).where(Contact.username == peer_username)
-        ).first()
-        if contact is None:
+        peer_contacts = db.exec(
+            select(Contact)
+            .where(Contact.username == peer_username)
+            .order_by(Contact.device_id.asc())  # type: ignore[union-attr]
+        ).all()
+        if not peer_contacts:
             skipped.append(f"{peer_username}:no_contact")
             continue
 
-        try:
-            if peer_username not in distributed_to:
+        delivered_any = False
+        skdm_any = False
+        for contact in peer_contacts:
+            target_token = f"{peer_username}:{contact.device_id}"
+            try:
+                if target_token not in distributed_to:
+                    await send_one_to_one_payload(
+                        db,
+                        identity,
+                        contact,
+                        json.dumps(skdm_payload).encode("utf-8"),
+                    )
+                    distributed_to.add(target_token)
+                    skdm_any = True
+
                 await send_one_to_one_payload(
                     db,
                     identity,
                     contact,
-                    json.dumps(skdm_payload).encode("utf-8"),
+                    json.dumps(channel_message_payload).encode("utf-8"),
                 )
-                distributed_to.add(peer_username)
-                skdm_sent_to.append(peer_username)
-
-            await send_one_to_one_payload(
-                db,
-                identity,
-                contact,
-                json.dumps(channel_message_payload).encode("utf-8"),
-            )
+                delivered_any = True
+            except HTTPException as error:
+                log.warning(
+                    "channel send to %s (device %s) failed: %s",
+                    peer_username,
+                    contact.device_id,
+                    getattr(error, "detail", error),
+                )
+                skipped.append(
+                    f"{peer_username}:{contact.device_id}:"
+                    f"{getattr(error, 'detail', 'error')}"
+                )
+        if delivered_any:
             delivered_to.append(peer_username)
-        except HTTPException as error:
-            log.warning(
-                "channel send to %s failed: %s",
-                peer_username,
-                getattr(error, "detail", error),
-            )
-            skipped.append(f"{peer_username}:{getattr(error, 'detail', 'error')}")
+        if skdm_any:
+            skdm_sent_to.append(peer_username)
 
     # Persist the rotated sender state and the bookkeeping list.
     mck.state_json = json.dumps(serialize_sender_state(sender_state)).encode(

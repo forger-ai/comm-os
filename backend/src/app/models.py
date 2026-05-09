@@ -66,10 +66,25 @@ class SignedPreKey(SQLModel, table=True):
 
 
 class Contact(SQLModel, table=True):
-    """A remote user the local identity can converse with."""
+    """A remote user *device* the local identity can converse with.
+
+    Multi-device addressing: each device of a peer is a separate Contact
+    row. The pair `(username, device_id)` is unique. Single-device peers
+    have exactly one row with `device_id=1`. The UI groups by username;
+    the crypto layer uses the per-row session.
+    """
+
+    __table_args__ = (
+        UniqueConstraint(
+            "username",
+            "device_id",
+            name="uq_contact_username_device_id",
+        ),
+    )
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
-    username: str = Field(index=True, unique=True)
+    username: str = Field(index=True)
+    device_id: int = Field(default=1, index=True)
     display_name: Optional[str] = None
     identity_public_key: bytes
     added_at: datetime = Field(default_factory=utcnow)

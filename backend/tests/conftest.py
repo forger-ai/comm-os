@@ -65,7 +65,8 @@ class MockRelay:
 
     def __init__(self) -> None:
         self.publish_calls: list[dict] = []
-        self.fetch_bundle_calls: list[str] = []
+        self.fetch_bundle_calls: list[dict] = []
+        self.fetch_bundles_calls: list[str] = []
         self.fetch_stats_calls: list[str] = []
         self.post_message_calls: list[dict] = []
         self.pull_calls: list[str] = []
@@ -73,6 +74,12 @@ class MockRelay:
         self.download_blob_calls: list[str] = []
         self.publish_handler = MagicMock(return_value=None)
         self.fetch_bundle_handler: MagicMock = MagicMock()
+        # Default: derive `fetch_bundles(u) -> [b]` from the single bundle
+        # returned by `fetch_bundle_handler`. Tests that need a real
+        # multi-device shape override `fetch_bundles_handler.return_value`.
+        self.fetch_bundles_handler: MagicMock = MagicMock(
+            side_effect=lambda username: [self.fetch_bundle_handler(username)]
+        )
         self.fetch_stats_handler: MagicMock = MagicMock(
             return_value=relay_client.BundleStats(
                 remaining_one_time_prekeys=100,
@@ -97,20 +104,40 @@ def mock_relay(monkeypatch: pytest.MonkeyPatch) -> MockRelay:
         fake.publish_calls.append({"payload": payload, "auth": auth})
         return fake.publish_handler(payload, auth)
 
-    def fake_fetch_bundle(username):
-        fake.fetch_bundle_calls.append(username)
+    def fake_fetch_bundle(username, device_id=relay_client.DEFAULT_DEVICE_ID):
+        fake.fetch_bundle_calls.append(
+            {"username": username, "device_id": device_id}
+        )
         return fake.fetch_bundle_handler(username)
+
+    def fake_fetch_bundles(username):
+        fake.fetch_bundles_calls.append(username)
+        return fake.fetch_bundles_handler(username)
 
     def fake_fetch_stats(username):
         fake.fetch_stats_calls.append(username)
         return fake.fetch_stats_handler(username)
 
-    def fake_post_message(*, to_username, envelope, auth):
+    def fake_post_message(
+        *,
+        to_username,
+        envelope,
+        auth,
+        to_device_id=relay_client.DEFAULT_DEVICE_ID,
+    ):
         fake.post_message_calls.append(
-            {"to_username": to_username, "envelope": envelope, "auth": auth}
+            {
+                "to_username": to_username,
+                "to_device_id": to_device_id,
+                "envelope": envelope,
+                "auth": auth,
+            }
         )
         return fake.post_message_handler(
-            to_username=to_username, envelope=envelope, auth=auth
+            to_username=to_username,
+            to_device_id=to_device_id,
+            envelope=envelope,
+            auth=auth,
         )
 
     def fake_pull_pending(auth):
@@ -131,6 +158,9 @@ def mock_relay(monkeypatch: pytest.MonkeyPatch) -> MockRelay:
     )
     monkeypatch.setattr(
         "app.routers.contacts.relay_fetch_bundle", fake_fetch_bundle
+    )
+    monkeypatch.setattr(
+        "app.routers.contacts.relay_fetch_bundles", fake_fetch_bundles
     )
     monkeypatch.setattr(
         "app.routers.conversations.relay_fetch_bundle", fake_fetch_bundle
