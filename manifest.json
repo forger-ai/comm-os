@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.2.0",
+      "summary": "Starts Fase 2 with workspaces and channels (data model + CRUD).",
+      "changes": [
+        "Adds four SQLModel tables: Workspace (owner_username), WorkspaceMember (with roles owner/member), Channel (unique name per workspace), ChannelMember.",
+        "Adds an /api/workspaces router with workspace CRUD, channel CRUD, and member management endpoints. The local user owns workspaces they create and is the only role allowed to add or remove members and create or delete channels.",
+        "Validates that workspace members are either the local identity or a known contact, and channel members are a subset of workspace members.",
+        "Removing a workspace member also removes them from every channel of that workspace; deleting a workspace cascades through all its channels and memberships.",
+        "Adds 19 new router pytest cases (79 total, all green in <3s).",
+        "Group encryption (Sender Keys) and channel messaging are NOT yet wired up — that is the next commit."
+      ]
+    },
     {
       "version": "0.1.10",
       "summary": "Adds router-level integration tests covering identity, contacts, and conversations.",

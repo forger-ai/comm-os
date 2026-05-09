@@ -7,10 +7,11 @@ from app.health import router as health_router
 from app.routers.contacts import router as contacts_router
 from app.routers.conversations import router as conversations_router
 from app.routers.identity import router as identity_router
+from app.routers.workspaces import router as workspaces_router
 
 app = FastAPI(
     title="CommOs API",
-    version="0.1.10",
+    version="0.2.0",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
@@ -28,6 +29,7 @@ app.include_router(health_router, prefix="/api")
 app.include_router(identity_router, prefix="/api")
 app.include_router(contacts_router, prefix="/api")
 app.include_router(conversations_router, prefix="/api")
+app.include_router(workspaces_router, prefix="/api")
 
 
 @app.on_event("startup")

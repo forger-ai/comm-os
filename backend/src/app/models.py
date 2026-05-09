@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import uuid4
 
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -87,3 +88,61 @@ class Message(SQLModel, table=True):
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+# ── Fase 2: workspaces and channels ─────────────────────────────────────────
+
+
+class Workspace(SQLModel, table=True):
+    """A team / pyme / organizational unit. Channels live inside it."""
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    name: str
+    owner_username: str = Field(index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class WorkspaceMember(SQLModel, table=True):
+    """A user (the local identity or one of the local contacts) who belongs to a workspace.
+
+    Membership is keyed by `username`. The local identity has `username`
+    matching `Identity.username`; remote members reuse their public
+    username and are expected to also exist as `Contact` rows.
+    """
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "username", name="uq_workspace_member"),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    workspace_id: str = Field(foreign_key="workspace.id", index=True)
+    username: str = Field(index=True)
+    role: str = Field(default="member")
+    added_at: datetime = Field(default_factory=utcnow)
+
+
+class Channel(SQLModel, table=True):
+    """A topic-scoped chat inside a workspace."""
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "name", name="uq_channel_name"),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    workspace_id: str = Field(foreign_key="workspace.id", index=True)
+    name: str
+    created_by_username: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ChannelMember(SQLModel, table=True):
+    """A workspace member explicitly added to a channel."""
+
+    __table_args__ = (
+        UniqueConstraint("channel_id", "username", name="uq_channel_member"),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    channel_id: str = Field(foreign_key="channel.id", index=True)
+    username: str = Field(index=True)
+    added_at: datetime = Field(default_factory=utcnow)

@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + relay client signed + identity backup (v0.1.8). Two installations can hold an end-to-end encrypted 1:1 conversation through a thin relay; mutating relay calls are signed with the local Ed25519 identity key; the identity itself is recoverable from a 24-word BIP39 phrase. Workspaces, channels, and files (Fases 2 and 3) are not yet implemented.
+- status: Fase 1 complete + Fase 2 in progress (v0.2.0). 1:1 conversations work end-to-end through a signed, persistent relay; identities are recoverable from a 24-word BIP39 phrase; one-time pre-keys are auto-refilled. Workspaces and channels exist as data with full CRUD; group encryption (Sender Keys) and channel messaging are the next commits. Files and full-text search (Fase 3) remain planned.
 
 ## Functional Goal
 
@@ -74,10 +74,10 @@ The agent must not invent capabilities outside the current scope. When asked abo
 These phases are planned. They are not active functionality at v0.1.0.
 
 - **Fase 1 — DM 1:1.** Direct messages with end-to-end encryption (Double Ratchet) and a thin relay for delivery. **Implemented in v0.1.6.**
-- **Fase 2 — Workspaces and channels.** Group chat using Sender Keys with workspace, channel, and member management.
+- **Fase 2 — Workspaces and channels.** Group chat using Sender Keys with workspace, channel, and member management. Workspace and channel CRUD landed in v0.2.0; group encryption and channel messaging are still in progress.
 - **Fase 3 — Files and search.** Encrypted attachments stored locally and full-text search across local history.
 
-Fase 2 and Fase 3 are still planned and not yet available.
+Fase 3 is still planned and not yet available.
 
 ## Capabilities You Must Not Assume
 
@@ -128,6 +128,7 @@ These are internal tools. Do not present them as user-facing steps unless the us
 - `app.routers.identity` — identity bootstrap, lookup, bundle, and relay publish endpoints.
 - `app.routers.contacts` — contact add (with relay fetch and signed pre-key verification), list, and remove.
 - `app.routers.conversations` — orchestrates X3DH + Double Ratchet + relay for sending, pulling, and listing messages.
+- `app.routers.workspaces` — workspace and channel CRUD plus member management. Validates that workspace members are either the local identity or a known contact, and channel members are a subset of workspace members.
 
 ### Local Backend Commands
 
