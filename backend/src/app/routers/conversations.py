@@ -68,6 +68,7 @@ from app.relay_client import (
     RelayUnauthorized,
     RelayUnavailable,
     fetch_bundle as relay_fetch_bundle,
+    fetch_bundles as relay_fetch_bundles,
     post_message as relay_post_message,
     pull_pending as relay_pull_pending,
 )
@@ -84,6 +85,7 @@ ENVELOPE_VERSION = 1
 KIND_USER_MESSAGE = "user_message"
 KIND_SKDM = "skdm"
 KIND_CHANNEL_MESSAGE = "channel_message"
+KIND_SELF_SYNC_MESSAGE = "self_sync_message"
 
 
 class SendMessageRequest(BaseModel):
@@ -171,6 +173,65 @@ def _peer_contact_for_device(
         .where(Contact.username == username)
         .where(Contact.device_id == device_id)
     ).first()
+
+
+def _ensure_own_sibling_contacts(
+    db: DbSession, identity: Identity
+) -> list[Contact]:
+    """Return Contact rows representing the user's *other* devices.
+
+    Multi-device self-fan-out treats each of the user's own remote
+    devices as if it were a peer: a Contact row keyed on
+    `(my_username, sibling_device_id)`. This helper enumerates the
+    relay's `/bundles/{my_username}` listing, filters out our own
+    `device_id`, and inserts/refreshes a Contact row per sibling so the
+    rest of the send path (session lookup, X3DH bootstrap) reuses the
+    existing peer code path unchanged.
+
+    Failures contacting the relay are swallowed and logged: the local
+    user can still talk to their peers even if the sibling discovery
+    can't run right now.
+    """
+    try:
+        bundles = relay_fetch_bundles(identity.username)
+    except (RelayBundleNotFound, RelayUnavailable, RelayError) as error:
+        log.info(
+            "self-fan-out skipped (relay sibling lookup failed): %s", error
+        )
+        return []
+
+    siblings: list[Contact] = []
+    for bundle in bundles:
+        if bundle.device_id == identity.device_id:
+            continue
+        existing = _peer_contact_for_device(
+            db, identity.username, bundle.device_id
+        )
+        if existing is not None:
+            if existing.identity_public_key != bundle.identity_public_key:
+                # The sibling re-keyed under the same username — the
+                # relay's signing-key gate guarantees this is still us,
+                # but the X25519 identity material changed (fresh seed?
+                # never expected today). Refuse to fan-out to a row we
+                # don't recognize anymore.
+                log.warning(
+                    "sibling device %s identity_public_key changed; "
+                    "skipping self-sync to that device",
+                    bundle.device_id,
+                )
+                continue
+            siblings.append(existing)
+            continue
+        contact = Contact(
+            username=identity.username,
+            device_id=bundle.device_id,
+            display_name=identity.display_name,
+            identity_public_key=bundle.identity_public_key,
+        )
+        db.add(contact)
+        db.flush()
+        siblings.append(contact)
+    return siblings
 
 
 def _associated_data(*, initiator_pub: bytes, responder_pub: bytes) -> bytes:
@@ -673,6 +734,10 @@ def _dispatch_decrypted_payload(
             return _process_channel_message(
                 db, identity, contact, decoded, received_at
             )
+        if kind == KIND_SELF_SYNC_MESSAGE:
+            return _process_self_sync_message(
+                db, identity, contact, decoded, received_at
+            )
         return f"unknown_envelope_kind:{kind}"
 
     # Legacy plain text — accept as a user message.
@@ -851,6 +916,65 @@ def _process_channel_message(
     return ""
 
 
+def _process_self_sync_message(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+    received_at: datetime,
+) -> str:
+    """Land a `self_sync_message` from another own device as outgoing history.
+
+    The sender is one of the local user's *other* devices (verified by
+    the relay's cross-device signing-key gate plus the established
+    Double Ratchet session). The plaintext carries the `to_username`
+    that the sibling device sent the original message to; we anchor the
+    new local Message row on whichever Contact row we already have for
+    that username so the user's history shows the same conversation
+    threading on every device.
+    """
+    if contact.username != identity.username:
+        # Defense-in-depth: a peer should never legitimately send us a
+        # self_sync envelope. The relay's signing-key gate already
+        # prevents Eve from posing as one of our devices, but we double
+        # check the per-session sender identity.
+        return f"self_sync_from_non_self:{contact.username}"
+
+    to_username = payload.get("to_username")
+    body = payload.get("body")
+    if not isinstance(to_username, str) or not isinstance(body, str):
+        return "self_sync_missing_fields"
+
+    target = db.exec(
+        select(Contact)
+        .where(Contact.username == to_username)
+        .order_by(Contact.device_id.asc())  # type: ignore[union-attr]
+    ).first()
+    if target is None:
+        # We don't know that peer locally yet — drop the self-sync
+        # rather than silently fabricating contact metadata. Once the
+        # user adds the peer on this device, future messages will sync
+        # normally.
+        return f"self_sync_unknown_peer:{to_username}"
+
+    message = Message(
+        contact_id=target.id,
+        direction="outgoing",
+        body=body,
+        status="sent",
+        sent_at=received_at,
+    )
+    db.add(message)
+    db.flush()
+    _persist_incoming_attachments(
+        db,
+        message_id=message.id,
+        channel_message_id=None,
+        payload_attachments=payload.get("attachments"),
+    )
+    return ""
+
+
 def _ensure_workspace_member(
     db: DbSession, workspace_id: str, username: str, *, role: str
 ) -> None:
@@ -921,11 +1045,12 @@ async def send_message(
 
     attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
 
+    envelope_attachments = _envelope_attachments(attachments)
     wrapped = json.dumps(
         {
             "kind": KIND_USER_MESSAGE,
             "body": payload.body,
-            "attachments": _envelope_attachments(attachments),
+            "attachments": envelope_attachments,
         }
     ).encode("utf-8")
 
@@ -936,6 +1061,34 @@ async def send_message(
     # something meaningful — multi-device retry is a follow-up.
     for peer in peers:
         await send_one_to_one_payload(db, identity, peer, wrapped)
+
+    # Self-fan-out: ship a parallel `self_sync_message` to every other
+    # device of the local user, so the user's other machines see this
+    # outgoing message in their local history. The envelope carries
+    # the original `to_username` so the receiver can anchor the
+    # plaintext on the right peer conversation. Best-effort: failures
+    # contacting siblings do not block the primary peer send.
+    siblings = _ensure_own_sibling_contacts(db, identity)
+    if siblings:
+        self_sync_payload = json.dumps(
+            {
+                "kind": KIND_SELF_SYNC_MESSAGE,
+                "to_username": username,
+                "body": payload.body,
+                "attachments": envelope_attachments,
+            }
+        ).encode("utf-8")
+        for sibling in siblings:
+            try:
+                await send_one_to_one_payload(
+                    db, identity, sibling, self_sync_payload
+                )
+            except HTTPException as error:
+                log.info(
+                    "self-sync to own device %s failed: %s",
+                    sibling.device_id,
+                    getattr(error, "detail", error),
+                )
 
     # Anchor the local history row on the canonical (lowest-device-id)
     # contact so the user sees one entry regardless of fan-out width.

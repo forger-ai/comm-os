@@ -73,9 +73,10 @@ def test_send_first_message_calls_relay_with_x3dh_envelope(client, mock_relay):
     assert body["direction"] == "outgoing"
     assert body["body"] == "primer mensaje"
 
-    # Relay was queried once via fetch_bundles (during contact add) and
-    # once via fetch_bundle when the first message bootstraps X3DH.
-    assert mock_relay.fetch_bundles_calls == ["bob_t"]
+    # Relay was queried via fetch_bundles for bob (during contact add)
+    # and again for alice (the self-fan-out sibling discovery in send),
+    # plus a single fetch_bundle for the bob X3DH bootstrap.
+    assert mock_relay.fetch_bundles_calls == ["bob_t", "alice_t"]
     assert [c["username"] for c in mock_relay.fetch_bundle_calls] == ["bob_t"]
     assert mock_relay.fetch_bundle_calls[0]["device_id"] == 1
     assert len(mock_relay.post_message_calls) == 1

@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.4.2",
+      "summary": "Multi-device Fase C — link a second own device + self-fan-out for 1:1 messages.",
+      "changes": [
+        "Adds `POST /api/identity/link` so a user can install CommOs on a second machine, paste their 24-word recovery phrase, pick `device_id` (>= 2), and register as a sibling of their primary device. The seed-derived signing key matches the existing one on the relay, so the relay's new cross-device gate accepts the registration.",
+        "1:1 sends now also fan out to every other device of the local user as a separate `kind=self_sync_message` envelope carrying the original `to_username` and body. The receiving sibling decrypts it and persists a `direction=outgoing` Message anchored on the matching peer Contact — so the user's other machines see what they sent on this one.",
+        "Sibling discovery is on-demand: `send_message` calls `relay.fetch_bundles(my_username)` and persists Contact rows for any new own devices that have appeared since the last send. Failures contacting the relay degrade gracefully and do not block the primary peer fan-out.",
+        "Self-sync envelopes from peers (i.e., not from one of our own siblings) are rejected at the dispatcher level (`self_sync_from_non_self`); envelopes that target a username we do not yet have locally are dropped with `self_sync_unknown_peer` until the user adds the contact on this device.",
+        "Pairs with comm-os-relay v0.7.1 which enforces that every device under the same username shares the same Ed25519 signing key — closing the flank where an attacker could claim a victim's free `device_id` with a different key.",
+        "Backend: 7 new pytest cases (150 total) covering link endpoint shape + 422 on `device_id=1` + 409 when an identity already exists, send-side fan-out to siblings, send-without-siblings parity, and receive-side `self_sync_message` landing as outgoing history including the unknown-peer drop path. Channel SKDM-to-own-devices and channel self-sync stay for Fase D."
+      ]
+    },
     {
       "version": "0.4.1",
       "summary": "Multi-device Fase B — fan-out to every peer device on 1:1 and channel sends.",

@@ -140,9 +140,11 @@ def _persist_new_identity(
     username: str,
     display_name: str,
     keys,  # GeneratedIdentity
+    device_id: int = 1,
 ) -> None:
     identity = Identity(
         username=username,
+        device_id=device_id,
         display_name=display_name,
         registration_id=keys.registration_id,
         seed=keys.seed,
@@ -183,6 +185,22 @@ class RestoreIdentityRequest(BaseModel):
     username: str = Field(pattern=USERNAME_PATTERN)
     display_name: str = Field(min_length=1, max_length=64)
     recovery_phrase: str = Field(min_length=1)
+
+
+class LinkDeviceRequest(BaseModel):
+    """Body for `/identity/link` — registering an additional own device.
+
+    Reuses the same recovery phrase as the user's primary device, picks
+    a free `device_id` (>= 2), and publishes a fresh per-device pre-key
+    pool to the relay. The signing key is derived from the seed and
+    therefore identical across devices, which the relay enforces as the
+    cross-device security gate.
+    """
+
+    username: str = Field(pattern=USERNAME_PATTERN)
+    display_name: str = Field(min_length=1, max_length=64)
+    recovery_phrase: str = Field(min_length=1)
+    device_id: int = Field(ge=2, le=255)
 
 
 @router.get("/recovery-phrase", response_model=RecoveryPhraseResponse)
@@ -363,6 +381,68 @@ def restore_identity(
         username=payload.username,
         display_name=payload.display_name,
         keys=keys,
+    )
+    identity = _current_identity(session)
+    assert identity is not None  # just persisted
+    return _identity_to_state(identity)
+
+
+@router.post(
+    "/link",
+    response_model=IdentityState,
+    status_code=status.HTTP_201_CREATED,
+)
+def link_device(
+    payload: LinkDeviceRequest,
+    session: Session = Depends(get_session),
+) -> IdentityState:
+    """Register THIS install as an additional device of an existing user.
+
+    Mirrors `/restore` but persists the local Identity with a
+    non-default `device_id` (>= 2). The user is expected to:
+
+      1. Read the recovery phrase on their primary device
+         (`GET /identity/recovery-phrase`).
+      2. On the second machine, install CommOs and call this endpoint
+         with the phrase and a chosen device_id (typically 2).
+      3. The backend derives the same long-term identity, mints fresh
+         signed-prekey + 100 OPKs (random per device), persists locally
+         and publishes the bundle. The relay accepts the registration
+         because the signing key matches what's already on file for
+         that username.
+
+    Forward secrecy is preserved per session — each device has its own
+    Double Ratchet state with each peer.
+    """
+    if _current_identity(session) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="identity_already_initialized",
+        )
+
+    if session.exec(
+        select(Identity).where(Identity.username == payload.username)
+    ).first() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="username_taken_locally",
+        )
+
+    try:
+        seed = seed_from_phrase(payload.recovery_phrase)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"invalid_recovery_phrase:{error}",
+        ) from error
+
+    keys = derive_identity_from_seed(seed)
+    _persist_new_identity(
+        session=session,
+        username=payload.username,
+        display_name=payload.display_name,
+        keys=keys,
+        device_id=payload.device_id,
     )
     identity = _current_identity(session)
     assert identity is not None  # just persisted

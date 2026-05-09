@@ -166,6 +166,9 @@ def mock_relay(monkeypatch: pytest.MonkeyPatch) -> MockRelay:
         "app.routers.conversations.relay_fetch_bundle", fake_fetch_bundle
     )
     monkeypatch.setattr(
+        "app.routers.conversations.relay_fetch_bundles", fake_fetch_bundles
+    )
+    monkeypatch.setattr(
         "app.routers.conversations.relay_post_message", fake_post_message
     )
     monkeypatch.setattr(

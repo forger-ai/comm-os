@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + Fase 2 complete + Fase 3 complete + Multi-device Fases A+B landed (v0.4.1). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device addressing exists on the wire (Fase A) and per-peer fan-out is live (Fase B): adding a contact persists one Contact row per device, sending fans out to every device. Self-linking (Fase C — adding a second own device) and SKDM-to-own-devices (Fase D) are still pending.
+- status: Fase 1 complete + Fase 2 complete + Fase 3 complete + Multi-device Fases A+B+C landed (v0.4.2). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device: addressing on the wire (Fase A), per-peer fan-out (Fase B), and now self-linking via `/api/identity/link` plus self-fan-out for 1:1 messages so the user's other devices see their own outgoing messages (Fase C). The remaining piece is channel SKDM-to-own-devices (Fase D).
 
 ## Functional Goal
 
@@ -41,7 +41,7 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.4.1)
+### What It Does Today (v0.4.2)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.

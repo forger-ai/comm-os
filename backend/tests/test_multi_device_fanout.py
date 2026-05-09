@@ -48,28 +48,26 @@ def _build_device_bundle(username: str, *, device_id: int):
 
 
 def _add_two_device_contact(client, mock_relay, username="bob_t"):
-    """Persist `username` as a contact with two registered devices."""
+    """Persist `username` as a contact with two registered devices.
+
+    Configures the mock relay so:
+      - `fetch_bundles(username)` returns both device bundles.
+      - `fetch_bundles(other_username)` returns [] (no sibling discovery
+        accidentally invents devices when `send_message` looks up own
+        sibling devices for self-fan-out).
+    """
     bundle_d1 = _build_device_bundle(username, device_id=1)
     bundle_d2 = _build_device_bundle(username, device_id=2)
-    mock_relay.fetch_bundles_handler.side_effect = None
-    mock_relay.fetch_bundles_handler.return_value = [bundle_d1, bundle_d2]
-    # During send the fan-out also fetches each device's bundle.
     by_device = {1: bundle_d1, 2: bundle_d2}
 
-    def per_device(username, device_id=relay_client.DEFAULT_DEVICE_ID):
-        # `fake_fetch_bundle` records the call and forwards to handler.
-        return by_device[device_id]
+    def fetch_bundles_for(u):
+        if u == username:
+            return [bundle_d1, bundle_d2]
+        return []
 
+    mock_relay.fetch_bundles_handler.side_effect = fetch_bundles_for
     mock_relay.fetch_bundle_handler.side_effect = lambda u: by_device[1]
-    # Override the per-device fetch so each device returns its own bundle.
 
-    # The contacts router uses fetch_bundles (multi-device); the
-    # conversations router uses fetch_bundle(username, device_id=N) for
-    # each peer device when establishing a session.
-    # Patch the contacts-router relay_fetch_bundle as well — it's
-    # imported there, but we don't actually use it because add_contact
-    # only calls fetch_bundles. Sending then uses
-    # `app.routers.conversations.relay_fetch_bundle`.
     response = client.post("/api/contacts", json={"username": username})
     assert response.status_code == 201, response.text
     return bundle_d1, bundle_d2, by_device
