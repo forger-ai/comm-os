@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.4.3",
+      "summary": "Multi-device Fase D — channel SKDM + ciphertext fan-out to own siblings.",
+      "changes": [
+        "Channel send now reaches every device of every channel peer AND every sibling of the local user. Each sibling receives an SKDM under a per-device token in `distributed_to` (`username:device_id`) and the channel ciphertext as a separate envelope, exactly like a peer device.",
+        "Receive dispatcher: when a `channel_message` envelope arrives via the 1:1 session of one of our own siblings (i.e., `contact.username == identity.username`), the resulting ChannelMessage is persisted with `direction=\"outgoing\"` and `sent_at` set, so the user's other machines display their own channel messages as authored-by-them rather than incoming-from-themselves.",
+        "Auto-creation of workspace + channel + members on SKDM receive (already in place from Fase 2) gives a freshly-linked sibling everything it needs to render the conversation as soon as the first SKDM lands.",
+        "PeerChannelKey schema unchanged: each device of a peer uses its own random `distribution_id`, so the existing `(channel_id, sender_username, distribution_id)` unique constraint already supports per-device sender keys without a migration.",
+        "Tests: 3 new pytest cases (153 total) covering channel fan-out to a sibling (4 envelopes — SKDM + ciphertext × bob + sibling), sibling-side receive lands as outgoing in the local channel history, and absence of siblings keeps `distributed_to` peer-only.",
+        "With this commit the multi-device backend is feature-complete (Fases A–D). The remaining piece is the frontend onboarding flow that drives `/api/identity/link` so the user can actually connect a second machine through the UI."
+      ]
+    },
     {
       "version": "0.4.2",
       "summary": "Multi-device Fase C — link a second own device + self-fan-out for 1:1 messages.",

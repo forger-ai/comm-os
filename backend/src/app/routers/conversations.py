@@ -895,14 +895,23 @@ def _process_channel_message(
         body_text = decoded_inner.get("body") or ""
         attachments_payload = decoded_inner.get("attachments")
 
+    # Multi-device self-sync: when the channel ciphertext came from one
+    # of our own siblings (its 1:1 envelope was signed by `me`), the
+    # message is something WE sent on another device. Persist as
+    # `outgoing` so all of the user's machines show the same authorship
+    # for their own channel messages.
+    is_from_self = contact.username == identity.username
+    direction = "outgoing" if is_from_self else "incoming"
+
     channel_message = ChannelMessage(
         channel_id=channel_id,
         sender_username=contact.username,
-        direction="incoming",
+        direction=direction,
         body=body_text,
         distribution_id=ciphertext.distribution_id,
         iteration=ciphertext.iteration,
-        received_at=received_at,
+        sent_at=received_at if is_from_self else None,
+        received_at=None if is_from_self else received_at,
     )
     db.add(channel_message)
     db.flush()

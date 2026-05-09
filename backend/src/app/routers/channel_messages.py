@@ -57,6 +57,7 @@ from app.routers.conversations import (
     KIND_SKDM,
     AttachmentSummary,
     _channel_associated_data,
+    _ensure_own_sibling_contacts,
     _envelope_attachments,
     _resolve_outgoing_attachments,
     _utcnow,
@@ -316,6 +317,51 @@ async def send_channel_message(
             delivered_to.append(peer_username)
         if skdm_any:
             skdm_sent_to.append(peer_username)
+
+    # Self-fan-out for channels: ship the same SKDM + ciphertext to my
+    # own siblings. Their `_process_channel_message` flips direction to
+    # `outgoing` because the sender_username matches their own
+    # identity, so the channel history stays consistent across all of
+    # the user's machines. SKDM is the same payload — the sibling
+    # auto-creates the workspace + channel + members on receive (and
+    # adds itself as a member), exactly as a peer would.
+    siblings = _ensure_own_sibling_contacts(db, identity)
+    sibling_delivered_any = False
+    sibling_skdm_any = False
+    for sibling in siblings:
+        target_token = f"{identity.username}:{sibling.device_id}"
+        try:
+            if target_token not in distributed_to:
+                await send_one_to_one_payload(
+                    db,
+                    identity,
+                    sibling,
+                    json.dumps(skdm_payload).encode("utf-8"),
+                )
+                distributed_to.add(target_token)
+                sibling_skdm_any = True
+
+            await send_one_to_one_payload(
+                db,
+                identity,
+                sibling,
+                json.dumps(channel_message_payload).encode("utf-8"),
+            )
+            sibling_delivered_any = True
+        except HTTPException as error:
+            log.warning(
+                "channel self-sync to own device %s failed: %s",
+                sibling.device_id,
+                getattr(error, "detail", error),
+            )
+            skipped.append(
+                f"{identity.username}:{sibling.device_id}:"
+                f"{getattr(error, 'detail', 'error')}"
+            )
+    if sibling_delivered_any:
+        delivered_to.append(identity.username)
+    if sibling_skdm_any:
+        skdm_sent_to.append(identity.username)
 
     # Persist the rotated sender state and the bookkeeping list.
     mck.state_json = json.dumps(serialize_sender_state(sender_state)).encode(

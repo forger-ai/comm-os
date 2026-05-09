@@ -74,11 +74,20 @@ class MockRelay:
         self.download_blob_calls: list[str] = []
         self.publish_handler = MagicMock(return_value=None)
         self.fetch_bundle_handler: MagicMock = MagicMock()
-        # Default: derive `fetch_bundles(u) -> [b]` from the single bundle
-        # returned by `fetch_bundle_handler`. Tests that need a real
-        # multi-device shape override `fetch_bundles_handler.return_value`.
+        # Default: derive `fetch_bundles(u) -> [b]` from the single
+        # bundle returned by `fetch_bundle_handler` IF that handler has
+        # been configured to return a real `FetchedBundle`. Otherwise
+        # return `[]` so callers that exercise sibling discovery on
+        # untouched mocks (e.g. own-username lookups in send paths)
+        # behave as if no devices are registered for the username.
+        def _default_fetch_bundles(username):
+            candidate = self.fetch_bundle_handler(username)
+            if isinstance(candidate, relay_client.FetchedBundle):
+                return [candidate]
+            return []
+
         self.fetch_bundles_handler: MagicMock = MagicMock(
-            side_effect=lambda username: [self.fetch_bundle_handler(username)]
+            side_effect=_default_fetch_bundles
         )
         self.fetch_stats_handler: MagicMock = MagicMock(
             return_value=relay_client.BundleStats(
