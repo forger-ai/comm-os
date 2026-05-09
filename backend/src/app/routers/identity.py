@@ -25,13 +25,17 @@ from app.relay_client import (
     RelayError,
     RelayUnauthorized,
     RelayUnavailable,
+    fetch_bundle_stats as relay_fetch_bundle_stats,
     publish_bundle as relay_publish_bundle,
 )
+from sqlalchemy import func
 
 router = APIRouter(prefix="/identity", tags=["identity"])
 
 USERNAME_PATTERN = r"^[a-z0-9_]{3,32}$"
 INITIAL_ONE_TIME_PREKEYS = 100
+DEFAULT_REFILL_THRESHOLD = 20
+DEFAULT_REFILL_TARGET = 100
 
 
 class InitIdentityRequest(BaseModel):
@@ -196,6 +200,128 @@ def get_recovery_phrase(
             detail="no_recovery_phrase_for_legacy_identity",
         )
     return RecoveryPhraseResponse(phrase=phrase_from_seed(identity.seed))
+
+
+class RefillPreKeysRequest(BaseModel):
+    threshold: int = Field(default=DEFAULT_REFILL_THRESHOLD, ge=1, le=10_000)
+    target: int = Field(default=DEFAULT_REFILL_TARGET, ge=1, le=10_000)
+
+
+class RefillPreKeysResult(BaseModel):
+    generated: int
+    skipped_reason: Optional[str]
+    remote_remaining_before: Optional[int]
+    local_unconsumed_after: int
+
+
+@router.post("/refill-prekeys", response_model=RefillPreKeysResult)
+def refill_prekeys(
+    payload: RefillPreKeysRequest = RefillPreKeysRequest(),
+    session: Session = Depends(get_session),
+) -> RefillPreKeysResult:
+    if payload.threshold > payload.target:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="threshold_above_target",
+        )
+
+    identity = _current_identity(session)
+    if identity is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="identity_not_initialized",
+        )
+
+    try:
+        stats = relay_fetch_bundle_stats(identity.username)
+    except RelayBundleNotFound:
+        return RefillPreKeysResult(
+            generated=0,
+            skipped_reason="not_published_yet",
+            remote_remaining_before=None,
+            local_unconsumed_after=_count_local_unconsumed_prekeys(session),
+        )
+    except RelayUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"relay_unreachable:{error}",
+        ) from error
+    except RelayError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_rejected:{error.status_code}",
+        ) from error
+
+    if stats.remaining_one_time_prekeys >= payload.threshold:
+        return RefillPreKeysResult(
+            generated=0,
+            skipped_reason="above_threshold",
+            remote_remaining_before=stats.remaining_one_time_prekeys,
+            local_unconsumed_after=_count_local_unconsumed_prekeys(session),
+        )
+
+    needed = payload.target - stats.remaining_one_time_prekeys
+    if needed <= 0:
+        return RefillPreKeysResult(
+            generated=0,
+            skipped_reason="no_refill_needed",
+            remote_remaining_before=stats.remaining_one_time_prekeys,
+            local_unconsumed_after=_count_local_unconsumed_prekeys(session),
+        )
+
+    next_key_id = _next_local_prekey_id(session)
+    new_prekeys = generate_one_time_prekeys(needed, start_key_id=next_key_id)
+    for prekey in new_prekeys:
+        session.add(
+            PreKey(
+                key_id=prekey.key_id,
+                private_key=prekey.private_key,
+                public_key=prekey.public_key,
+            )
+        )
+    session.commit()
+
+    bundle = _build_public_bundle(session)
+    auth = RelayCredentials(
+        username=identity.username,
+        signing_private_key=identity.signing_private_key,
+    )
+    try:
+        relay_publish_bundle(bundle.model_dump(), auth)
+    except RelayUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"relay_unreachable_after_refill:{error}",
+        ) from error
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
+        ) from error
+    except RelayError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_rejected:{error.status_code}",
+        ) from error
+
+    return RefillPreKeysResult(
+        generated=len(new_prekeys),
+        skipped_reason=None,
+        remote_remaining_before=stats.remaining_one_time_prekeys,
+        local_unconsumed_after=_count_local_unconsumed_prekeys(session),
+    )
+
+
+def _next_local_prekey_id(session: Session) -> int:
+    max_id = session.exec(select(func.max(PreKey.key_id))).first()
+    return (max_id or 0) + 1
+
+
+def _count_local_unconsumed_prekeys(session: Session) -> int:
+    rows = session.exec(
+        select(PreKey).where(PreKey.consumed_at.is_(None))  # type: ignore[union-attr]
+    ).all()
+    return len(rows)
 
 
 @router.post(

@@ -163,6 +163,35 @@ def publish_bundle(payload: dict[str, Any], auth: RelayCredentials) -> None:
     _raise_for_status(response, expected_status=204)
 
 
+@dataclass(frozen=True)
+class BundleStats:
+    remaining_one_time_prekeys: int
+    pending_messages: int
+
+
+def fetch_bundle_stats(username: str) -> BundleStats:
+    """Read the relay's count of remaining OPKs and pending messages.
+
+    Public read; the relay rate-limits this per IP.
+    """
+    url = f"{_relay_base_url()}/bundle/{username}/stats"
+    try:
+        response = httpx.get(url, timeout=10.0)
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    if response.status_code == 404:
+        raise RelayBundleNotFound(username)
+    if response.status_code != 200:
+        raise RelayError(response.status_code, response.text)
+
+    body = response.json()
+    return BundleStats(
+        remaining_one_time_prekeys=body.get("remaining_one_time_prekeys", 0),
+        pending_messages=body.get("pending_messages", 0),
+    )
+
+
 def fetch_bundle(username: str) -> FetchedBundle:
     """Fetch a bundle from the relay. Public read; no signature required."""
     url = f"{_relay_base_url()}/bundle/{username}"

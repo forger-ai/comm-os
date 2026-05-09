@@ -42,6 +42,7 @@ import {
   fetchRecoveryPhrase,
   initIdentity,
   publishToRelay,
+  refillPreKeys,
   restoreIdentity,
 } from "./api/identity";
 import { ConversationView } from "./components/ConversationView";
@@ -69,6 +70,19 @@ export default function App() {
       });
     return () => ac.abort();
   }, []);
+
+  useEffect(() => {
+    if (identity?.initialized !== true) return;
+    const ac = new AbortController();
+    refillPreKeys(ac.signal).catch((err) => {
+      if (err.name === "AbortError") return;
+      // Refill failures (e.g., relay unreachable) are non-fatal at startup;
+      // logged for the agent without surfacing to the user.
+      // eslint-disable-next-line no-console
+      console.warn("refill-prekeys at startup failed:", err);
+    });
+    return () => ac.abort();
+  }, [identity?.initialized === true ? identity.username : null]);
 
   return (
     <Container maxWidth="md" sx={{ py: 6 }}>

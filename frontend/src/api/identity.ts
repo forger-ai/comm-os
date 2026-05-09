@@ -40,3 +40,13 @@ export const restoreIdentity = (
   },
   signal?: AbortSignal,
 ) => post<IdentityState>("/api/identity/restore", payload, signal);
+
+export type RefillPreKeysResult = {
+  generated: number;
+  skipped_reason: string | null;
+  remote_remaining_before: number | null;
+  local_unconsumed_after: number;
+};
+
+export const refillPreKeys = (signal?: AbortSignal) =>
+  post<RefillPreKeysResult>("/api/identity/refill-prekeys", {}, signal);

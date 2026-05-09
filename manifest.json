@@ -1,8 +1,17 @@
 {
   "name": "comm-os",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.1.9",
+      "summary": "Refills one-time pre-keys when the relay's pool gets low.",
+      "changes": [
+        "Adds POST /api/identity/refill-prekeys: queries the relay's GET /bundle/{username}/stats, and if the remote OPK pool is below the threshold (default 20) tops it back to the target (default 100) with freshly generated keys, persisted locally and republished to the relay.",
+        "app.relay_client gains fetch_bundle_stats which calls the unauthenticated stats endpoint.",
+        "Frontend calls /refill-prekeys once at app startup as soon as the identity is loaded."
+      ]
+    },
     {
       "version": "0.1.8",
       "summary": "Adds identity backup and restore through a 24-word recovery phrase.",
