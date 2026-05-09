@@ -292,3 +292,54 @@ def pull_pending(auth: RelayCredentials) -> list[PendingRelayMessage]:
         )
         for item in body.get("messages", [])
     ]
+
+
+# ── Blob storage ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class BlobUploadResult:
+    blob_id: str
+    size: int
+
+
+def upload_blob(payload: bytes, auth: RelayCredentials) -> BlobUploadResult:
+    """Upload a ciphertext blob to the relay. Returns the relay-assigned id."""
+    url = f"{_relay_base_url()}/blob"
+    headers = _sign_headers(
+        method="POST",
+        path=_path_from_url(url),
+        body=payload,
+        auth=auth,
+    )
+    headers["Content-Type"] = "application/octet-stream"
+    try:
+        response = httpx.post(
+            url, content=payload, headers=headers, timeout=60.0
+        )
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    _raise_for_status(response, expected_status=201)
+    body = response.json()
+    return BlobUploadResult(blob_id=body["blob_id"], size=body["size"])
+
+
+def download_blob(blob_id: str, auth: RelayCredentials) -> bytes:
+    """Download a ciphertext blob from the relay by its id."""
+    url = f"{_relay_base_url()}/blob/{blob_id}"
+    headers = _sign_headers(
+        method="GET",
+        path=_path_from_url(url),
+        body=b"",
+        auth=auth,
+    )
+    try:
+        response = httpx.get(url, headers=headers, timeout=60.0)
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    if response.status_code == 404:
+        raise RelayBundleNotFound(blob_id)
+    _raise_for_status(response, expected_status=200)
+    return response.content

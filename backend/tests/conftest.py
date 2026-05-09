@@ -69,6 +69,8 @@ class MockRelay:
         self.fetch_stats_calls: list[str] = []
         self.post_message_calls: list[dict] = []
         self.pull_calls: list[str] = []
+        self.upload_blob_calls: list[dict] = []
+        self.download_blob_calls: list[str] = []
         self.publish_handler = MagicMock(return_value=None)
         self.fetch_bundle_handler: MagicMock = MagicMock()
         self.fetch_stats_handler: MagicMock = MagicMock(
@@ -79,6 +81,12 @@ class MockRelay:
         )
         self.post_message_handler: MagicMock = MagicMock(return_value=None)
         self.pull_handler: MagicMock = MagicMock(return_value=[])
+        self.upload_blob_handler: MagicMock = MagicMock(
+            side_effect=lambda payload, auth: relay_client.BlobUploadResult(
+                blob_id="mocked-blob-id", size=len(payload)
+            )
+        )
+        self.download_blob_handler: MagicMock = MagicMock(return_value=b"")
 
 
 @pytest.fixture
@@ -109,6 +117,14 @@ def mock_relay(monkeypatch: pytest.MonkeyPatch) -> MockRelay:
         fake.pull_calls.append(auth.username)
         return fake.pull_handler(auth)
 
+    def fake_upload_blob(payload, auth):
+        fake.upload_blob_calls.append({"payload": payload, "auth": auth})
+        return fake.upload_blob_handler(payload, auth)
+
+    def fake_download_blob(blob_id, auth):
+        fake.download_blob_calls.append(blob_id)
+        return fake.download_blob_handler(blob_id, auth)
+
     monkeypatch.setattr("app.routers.identity.relay_publish_bundle", fake_publish)
     monkeypatch.setattr(
         "app.routers.identity.relay_fetch_bundle_stats", fake_fetch_stats
@@ -124,6 +140,12 @@ def mock_relay(monkeypatch: pytest.MonkeyPatch) -> MockRelay:
     )
     monkeypatch.setattr(
         "app.routers.conversations.relay_pull_pending", fake_pull_pending
+    )
+    monkeypatch.setattr(
+        "app.routers.attachments.relay_upload_blob", fake_upload_blob
+    )
+    monkeypatch.setattr(
+        "app.routers.attachments.relay_download_blob", fake_download_blob
     )
 
     return fake

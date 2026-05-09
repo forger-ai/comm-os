@@ -4,6 +4,12 @@ Owns all key material and protocol state. Other modules treat this as an
 opaque service and never inspect raw bytes.
 """
 
+from app.crypto.blobs import (
+    BlobAuthenticationFailed,
+    EncryptedBlob,
+    decrypt_blob,
+    encrypt_blob,
+)
 from app.crypto.identity import (
     GeneratedIdentity,
     derive_identity_from_seed,
@@ -54,6 +60,8 @@ from app.crypto.x3dh import (
 
 __all__ = [
     "ActiveStartResult",
+    "BlobAuthenticationFailed",
+    "EncryptedBlob",
     "GeneratedIdentity",
     "GroupAuthenticationFailed",
     "GroupCiphertext",
@@ -70,12 +78,14 @@ __all__ = [
     "SignedPreKeyMaterial",
     "WireMessage",
     "X3DHActiveResult",
+    "decrypt_blob",
     "decrypt_group",
     "derive_active",
     "derive_identity_from_seed",
     "derive_passive",
     "deserialize_sender_state",
     "distribution_from_state",
+    "encrypt_blob",
     "encrypt_group",
     "generate_identity",
     "generate_one_time_prekeys",

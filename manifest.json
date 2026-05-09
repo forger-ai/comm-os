@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.3.1",
+      "summary": "Adds encrypted attachment uploads and downloads (Fase 3, half 2 — backend only).",
+      "changes": [
+        "Each attachment is encrypted on the device with a fresh AES-256-GCM key (`app.crypto.blobs`). The ciphertext is uploaded to the relay's blob store; the key stays in the local Attachment row alongside the relay blob id.",
+        "Adds POST /api/attachments (multipart upload, max 50 MB) that encrypts, ships the ciphertext to the relay, persists the metadata, and caches the plaintext under data/attachments/<id> so the user re-downloads instantly.",
+        "Adds GET /api/attachments/{id} (metadata) and GET /api/attachments/{id}/content (decrypted bytes; falls back to the relay when the local cache was evicted).",
+        "Pairs with comm-os-relay v0.6.0 which adds POST /blob and GET /blob/{blob_id} endpoints (signed, 50 MB cap).",
+        "Backed by 10 new pytest cases (128 total green) covering upload, local cache hit, relay fallback, decrypt failure on tampered ciphertext, and the 400/413/503/404 error paths.",
+        "Wiring attachments into outbound 1:1 and channel message envelopes (so recipients learn the AEAD key) is the next commit."
+      ]
+    },
     {
       "version": "0.3.0",
       "summary": "Starts Fase 3 with local full-text search across 1:1 and channel history.",

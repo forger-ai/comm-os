@@ -207,3 +207,30 @@ class ChannelMessage(SQLModel, table=True):
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class Attachment(SQLModel, table=True):
+    """A file attached to a 1:1 or channel message.
+
+    The file is encrypted on the local device with a random AES-256-GCM
+    key (`aead_key`) before its ciphertext is uploaded to the relay's
+    blob store under `relay_blob_id`. The plaintext path on disk is
+    optional — outgoing attachments cache the original bytes there;
+    incoming attachments populate the path on first download.
+    """
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    message_id: Optional[str] = Field(
+        default=None, foreign_key="message.id", index=True
+    )
+    channel_message_id: Optional[str] = Field(
+        default=None, foreign_key="channelmessage.id", index=True
+    )
+    direction: str = Field(default="outgoing")
+    filename: str
+    mime: str = Field(default="application/octet-stream")
+    size: int
+    aead_key: bytes
+    relay_blob_id: str
+    local_path: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow, index=True)
