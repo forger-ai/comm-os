@@ -306,6 +306,128 @@ def test_delete_channel_owner_only(client):
     assert client.get(f"/api/channels/{channel['id']}").status_code == 404
 
 
+def _read_my_channel_key(channel_id):
+    """Helper: read MyChannelKey row directly from the DB."""
+    import json
+
+    from app.crypto import deserialize_sender_state
+    from app.database import engine
+    from app.models import MyChannelKey
+    from sqlmodel import Session as DbSession, select
+
+    with DbSession(engine) as s:
+        row = s.exec(
+            select(MyChannelKey).where(MyChannelKey.channel_id == channel_id)
+        ).first()
+        if row is None:
+            return None
+        state = deserialize_sender_state(json.loads(row.state_json.decode("utf-8")))
+        distributed_to = json.loads(row.distributed_to_json.decode("utf-8") or "[]")
+        return {
+            "distribution_id": state.distribution_id.hex(),
+            "chain_key": state.chain_key.hex(),
+            "iteration": state.iteration,
+            "distributed_to": distributed_to,
+        }
+
+
+def test_remove_workspace_member_rotates_my_channel_keys(client, mock_relay):
+    _init(client)
+    workspace = client.post("/api/workspaces", json={"name": "X"}).json()
+    channel = client.post(
+        f"/api/workspaces/{workspace['id']}/channels", json={"name": "general"}
+    ).json()
+    _add_contact(client, mock_relay, "bob_t")
+    client.post(
+        f"/api/workspaces/{workspace['id']}/members",
+        json={"username": "bob_t"},
+    )
+    client.post(
+        f"/api/channels/{channel['id']}/members",
+        json={"username": "bob_t"},
+    )
+
+    # Alice sends a channel message; this creates the MyChannelKey row
+    # and stores bob in distributed_to (one SKDM was successfully sent).
+    response = client.post(
+        f"/api/channels/{channel['id']}/messages", json={"body": "hola"}
+    )
+    assert response.status_code == 201, response.text
+    before = _read_my_channel_key(channel["id"])
+    assert before is not None
+    assert before["distributed_to"] == ["bob_t"]
+
+    # Remove bob from the workspace -> rotation on every channel.
+    removed = client.delete(
+        f"/api/workspaces/{workspace['id']}/members/bob_t"
+    )
+    assert removed.status_code == 204
+
+    after = _read_my_channel_key(channel["id"])
+    assert after is not None
+    assert after["distribution_id"] != before["distribution_id"]
+    assert after["chain_key"] != before["chain_key"]
+    assert after["iteration"] == 0
+    assert after["distributed_to"] == []
+
+
+def test_remove_channel_member_rotates_my_channel_key(client, mock_relay):
+    _init(client)
+    workspace = client.post("/api/workspaces", json={"name": "X"}).json()
+    channel = client.post(
+        f"/api/workspaces/{workspace['id']}/channels", json={"name": "general"}
+    ).json()
+    _add_contact(client, mock_relay, "bob_t")
+    client.post(
+        f"/api/workspaces/{workspace['id']}/members",
+        json={"username": "bob_t"},
+    )
+    client.post(
+        f"/api/channels/{channel['id']}/members",
+        json={"username": "bob_t"},
+    )
+    client.post(
+        f"/api/channels/{channel['id']}/messages", json={"body": "hola"}
+    )
+    before = _read_my_channel_key(channel["id"])
+    assert before is not None
+
+    removed = client.delete(
+        f"/api/channels/{channel['id']}/members/bob_t"
+    )
+    assert removed.status_code == 204
+
+    after = _read_my_channel_key(channel["id"])
+    assert after is not None
+    assert after["distribution_id"] != before["distribution_id"]
+    assert after["distributed_to"] == []
+
+
+def test_remove_member_without_my_channel_key_is_a_noop(client, mock_relay):
+    _init(client)
+    workspace = client.post("/api/workspaces", json={"name": "X"}).json()
+    channel = client.post(
+        f"/api/workspaces/{workspace['id']}/channels", json={"name": "general"}
+    ).json()
+    _add_contact(client, mock_relay, "bob_t")
+    client.post(
+        f"/api/workspaces/{workspace['id']}/members",
+        json={"username": "bob_t"},
+    )
+    client.post(
+        f"/api/channels/{channel['id']}/members",
+        json={"username": "bob_t"},
+    )
+    # Alice never sends, so no MyChannelKey exists.
+    assert _read_my_channel_key(channel["id"]) is None
+
+    removed = client.delete(
+        f"/api/workspaces/{workspace['id']}/members/bob_t"
+    )
+    assert removed.status_code == 204
+    assert _read_my_channel_key(channel["id"]) is None
+
+
 def test_get_channel_403_when_not_workspace_member(client):
     _init(client)
     workspace = client.post("/api/workspaces", json={"name": "X"}).json()

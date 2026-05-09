@@ -14,22 +14,28 @@ members and create or delete channels at this stage.
 
 from __future__ import annotations
 
-from datetime import datetime
+import json
+import logging
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
+from app.crypto import generate_sender_key, serialize_sender_state
 from app.database import get_session
 from app.models import (
     Channel,
     ChannelMember,
     Contact,
     Identity,
+    MyChannelKey,
     Workspace,
     WorkspaceMember,
 )
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["workspaces"])
 
@@ -190,6 +196,45 @@ def _to_channel_public(channel: Channel) -> ChannelPublic:
         created_by_username=channel.created_by_username,
         created_at=channel.created_at,
     )
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _rotate_my_channel_key(db: Session, channel_id: str) -> bool:
+    """Replace the local sender state for `channel_id` with a fresh one.
+
+    Mints a new distribution_id, signing key, and chain key, and resets
+    `distributed_to_json` to `[]`. Subsequent sends therefore push a
+    fresh SKDM to every remaining channel member.
+
+    Returns True if a rotation happened, False if no MyChannelKey exists
+    yet for the channel (i.e. the local user has never sent in it).
+    """
+    mck = db.exec(
+        select(MyChannelKey).where(MyChannelKey.channel_id == channel_id)
+    ).first()
+    if mck is None:
+        return False
+    fresh = generate_sender_key()
+    mck.state_json = json.dumps(serialize_sender_state(fresh)).encode("utf-8")
+    mck.distributed_to_json = b"[]"
+    mck.updated_at = _utcnow()
+    db.add(mck)
+    log.info("rotated MyChannelKey for channel %s", channel_id)
+    return True
+
+
+def _rotate_my_channel_keys_in_workspace(
+    db: Session, workspace_id: str
+) -> None:
+    """Rotate the local sender state for every channel of `workspace_id`."""
+    channels = db.exec(
+        select(Channel).where(Channel.workspace_id == workspace_id)
+    ).all()
+    for channel in channels:
+        _rotate_my_channel_key(db, channel.id)
 
 
 # ── Workspace endpoints ──────────────────────────────────────────────────────
@@ -392,6 +437,12 @@ def remove_workspace_member(
             db.delete(cm)
 
     db.delete(member)
+
+    # Forward secrecy: rotate every local sender chain in this workspace
+    # so the removed user can no longer derive future message keys with
+    # the chain key they previously received.
+    _rotate_my_channel_keys_in_workspace(db, workspace_id)
+
     db.commit()
 
 
@@ -595,4 +646,10 @@ def remove_channel_member(
             detail="channel_member_not_found",
         )
     db.delete(member)
+
+    # Forward secrecy: rotate the local sender chain for this channel
+    # so the removed user cannot derive future message keys from the
+    # chain key they already had.
+    _rotate_my_channel_key(db, channel_id)
+
     db.commit()

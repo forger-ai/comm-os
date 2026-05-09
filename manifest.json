@@ -1,8 +1,18 @@
 {
   "name": "comm-os",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.2.4",
+      "summary": "Rotates the local sender key on member removal (forward secrecy).",
+      "changes": [
+        "Removing a workspace member now rotates the local MyChannelKey for every channel of that workspace: fresh distribution_id, fresh signing key, fresh chain key, and distributed_to reset to empty.",
+        "Removing a channel member triggers the same rotation just for that channel.",
+        "The next channel send after a removal therefore SKDMs every remaining member with the new sender key, and the removed user can no longer derive future message keys with the chain key they previously received.",
+        "Adds 3 new pytest cases (106 total green) that verify rotation on workspace and channel member removal, and that removal without an existing MyChannelKey is a no-op."
+      ]
+    },
     {
       "version": "0.2.3",
       "summary": "Frontend UI for workspaces, channels, and group conversations.",
