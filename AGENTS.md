@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + Fase 2 complete + Fase 3 complete + Multi-device complete end-to-end + end-to-end push delivery + edit/delete/reactions (v0.6.0). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device sync is reachable through the UI: a `Vincular este equipo` onboarding mode pastes the recovery phrase from the primary device and registers as a sibling; the identity card shows which device this install is. 1:1 and channel sends both fan out to peer devices and to the user's own siblings. The push pipeline runs end-to-end: the local backend keeps a signed WebSocket to the relay (instant relay→backend delivery) and the frontend subscribes to a Server-Sent Events stream from the backend (instant backend→frontend re-render). Authors can edit and delete their own 1:1 and channel messages, and any user can post emoji reactions; mutate envelopes fan out to every peer device and every own sibling so all machines stay in sync.
+- status: Fase 1 complete + Fase 2 complete + Fase 3 complete + Multi-device complete end-to-end + end-to-end push delivery + edit/delete/reactions + identity verification (v0.6.1). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device sync is reachable through the UI: a `Vincular este equipo` onboarding mode pastes the recovery phrase from the primary device and registers as a sibling; the identity card shows which device this install is. 1:1 and channel sends both fan out to peer devices and to the user's own siblings. The push pipeline runs end-to-end: the local backend keeps a signed WebSocket to the relay (instant relay→backend delivery) and the frontend subscribes to a Server-Sent Events stream from the backend (instant backend→frontend re-render). Authors can edit and delete their own 1:1 and channel messages, and any user can post emoji reactions; mutate envelopes fan out to every peer device and every own sibling so all machines stay in sync. Out-of-band identity verification is available through a "Verificar identidad" dialog that exposes a deterministic safety number per peer; verified contacts get a green shield in the list and the conversation header.
 
 ## Functional Goal
 
@@ -41,7 +41,7 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.6.0)
+### What It Does Today (v0.6.1)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.

@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.6.1",
+      "summary": "Out-of-band identity verification (safety numbers).",
+      "changes": [
+        "Adds `app.crypto.compute_safety_number(a, b)`: SHA-256 of the canonically-sorted X25519 identity public keys + a `commos-safety-v1` domain tag, rendered as 16 groups of 4 hex chars. The pair is symmetric, so alice and bob compute the same string; comparing it through a trusted side channel (in person, phone, video) confirms no relay-side bundle swap happened between them.",
+        "New `ContactVerification` table keyed on `username` (verification is at the *peer* level, not per device, since CommOs's seed-shared multi-device model gives every device of a peer the same long-term identity keys). Stores a snapshot of the fingerprint hash so future code can detect identity-key rotation and invalidate the verification.",
+        "Endpoints: `GET /api/contacts/{u}/safety-number` returns `{hex, formatted, verified_at}`; `POST /api/contacts/{u}/verify` accepts `{fingerprint_hex}` and rejects with 400 `fingerprint_mismatch` if the hex doesn't match what the backend re-derives (so a corrupt frontend can't fake verification); `DELETE /api/contacts/{u}/verify` clears the bit. Removing a contact also drops its verification record.",
+        "`ContactPublic` now exposes `verified_at`. The list endpoint applies the staleness rule: if the stored fingerprint snapshot doesn't match the current peer key, `verified_at` reads as `null`.",
+        "Frontend: new `VerifyContactDialog` walks the user through comparing the safety number with the peer (16 groups of 4 hex chars in a copy-able monospace block), with `Marcar como verificado` / `Quitar verificacion` actions. The conversation header gains a shield icon (filled green when verified, outlined when not) that opens the dialog. The contact list shows a small green ✓ badge next to verified usernames.",
+        "10 new pytest cases (180 total green): symmetric safety number, distinct keys produce distinct fingerprints, 404 on unknown contact, verify with correct hex marks the contact and surfaces in `/contacts`, wrong hex rejected with 400, length validation 422, unverify clears state, staleness on identity-key change auto-invalidates, remove-contact drops the verification record so re-adding the peer starts from unverified. Frontend builds clean (151.5 KB gzipped)."
+      ]
+    },
     {
       "version": "0.6.0",
       "summary": "Edit, delete, and emoji reactions on 1:1 and channel messages.",

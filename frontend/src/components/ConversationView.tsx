@@ -9,14 +9,18 @@ import {
   IconButton,
   Stack,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import RefreshIcon from "@mui/icons-material/Refresh";
 
+import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
+import GppMaybeOutlinedIcon from "@mui/icons-material/GppMaybeOutlined";
+
 import { uploadAttachment } from "../api/attachments";
 import { ApiError } from "../api/client";
-import { ContactPublic } from "../api/contacts";
+import { ContactPublic, fetchSafetyNumber } from "../api/contacts";
 import {
   MessagePublic,
   addReaction,
@@ -29,6 +33,7 @@ import {
 } from "../api/conversations";
 import { useRealtimeRefresh } from "../api/realtime";
 import { MessageBubble } from "./MessageBubble";
+import { VerifyContactDialog } from "./VerifyContactDialog";
 import {
   AttachmentComposer,
   FileDropZone,
@@ -59,6 +64,15 @@ export function ConversationView({
   const [sending, setSending] = useState(false);
   const [pullStatus, setPullStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  // Local override so the header icon flips immediately after the
+  // user closes the verify dialog, without needing the parent to
+  // re-fetch the contact list.
+  const [verifiedAtOverride, setVerifiedAtOverride] = useState<
+    string | null | undefined
+  >(undefined);
+  const verifiedAt =
+    verifiedAtOverride === undefined ? contact.verified_at : verifiedAtOverride;
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const refresh = useCallback(
@@ -219,13 +233,45 @@ export function ConversationView({
               <ArrowBackIcon fontSize="small" />
             </IconButton>
             <Box sx={{ flex: 1 }}>
-              <Typography variant="h6">@{contact.username}</Typography>
+              <Stack direction="row" spacing={0.5} alignItems="center">
+                <Typography variant="h6">@{contact.username}</Typography>
+                {verifiedAt && (
+                  <Tooltip
+                    title={`Verificado ${new Date(verifiedAt).toLocaleDateString()}`}
+                  >
+                    <VerifiedUserIcon
+                      fontSize="small"
+                      color="success"
+                      sx={{ ml: 0.5 }}
+                    />
+                  </Tooltip>
+                )}
+              </Stack>
               {contact.display_name && (
                 <Typography variant="body2" color="text.secondary">
                   {contact.display_name}
                 </Typography>
               )}
             </Box>
+            <Tooltip
+              title={
+                verifiedAt
+                  ? "Identidad verificada"
+                  : "Verificar identidad"
+              }
+            >
+              <IconButton
+                size="small"
+                onClick={() => setVerifyOpen(true)}
+                aria-label="Verificar identidad"
+              >
+                {verifiedAt ? (
+                  <VerifiedUserIcon fontSize="small" color="success" />
+                ) : (
+                  <GppMaybeOutlinedIcon fontSize="small" />
+                )}
+              </IconButton>
+            </Tooltip>
             <IconButton
               size="small"
               onClick={() => void pullAndRefresh()}
@@ -375,6 +421,19 @@ export function ConversationView({
           </Stack>
         </Stack>
       </CardContent>
+
+      <VerifyContactDialog
+        open={verifyOpen}
+        username={contact.username}
+        onClose={() => setVerifyOpen(false)}
+        onChanged={() => {
+          // Refetch the safety-number to learn the new verified_at
+          // without making the parent reload the contact list.
+          void fetchSafetyNumber(contact.username).then((sn) =>
+            setVerifiedAtOverride(sn.verified_at),
+          );
+        }}
+      />
     </Card>
   );
 }

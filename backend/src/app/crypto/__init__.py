@@ -51,6 +51,10 @@ from app.crypto.session import (
     start_active,
     start_passive,
 )
+from app.crypto.safety import (
+    SafetyNumber,
+    compute_safety_number,
+)
 from app.crypto.x3dh import (
     X3DHActiveResult,
     derive_active,
@@ -73,11 +77,13 @@ __all__ = [
     "Ratchet",
     "ReceiverState",
     "SEED_BYTES",
+    "SafetyNumber",
     "SenderKeyDistribution",
     "SenderKeyState",
     "SignedPreKeyMaterial",
     "WireMessage",
     "X3DHActiveResult",
+    "compute_safety_number",
     "decrypt_blob",
     "decrypt_group",
     "derive_active",

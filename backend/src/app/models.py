@@ -90,6 +90,30 @@ class Contact(SQLModel, table=True):
     added_at: datetime = Field(default_factory=utcnow)
 
 
+class ContactVerification(SQLModel, table=True):
+    """Out-of-band identity verification for a peer username.
+
+    Verification is at the *username* level, not per Contact row,
+    because all of a peer's devices share the same long-term identity
+    keys (CommOs's seed-shared multi-device model). The
+    `fingerprint_hash` snapshot lets future code detect identity-key
+    rotation: if a peer ever publishes a different bundle, recomputing
+    the safety number against the new key will not match the stored
+    snapshot, and the UI can mark the verification stale.
+    """
+
+    __table_args__ = (
+        UniqueConstraint(
+            "username", name="uq_contact_verification_username"
+        ),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    username: str = Field(index=True)
+    fingerprint_hash: str
+    verified_at: datetime = Field(default_factory=utcnow)
+
+
 class Session(SQLModel, table=True):
     """A Double Ratchet session bound to a contact."""
 

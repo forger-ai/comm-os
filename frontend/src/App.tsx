@@ -29,6 +29,7 @@ import {
 } from "@mui/material";
 import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
+import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
 
 import { ApiError } from "./api/client";
 import {
@@ -689,7 +690,24 @@ function ContactsPanel({
               {contacts.map((c) => (
                 <ListItem key={c.username} divider>
                   <ListItemText
-                    primary={`@${c.username}`}
+                    primary={
+                      <Stack
+                        direction="row"
+                        spacing={0.5}
+                        alignItems="center"
+                      >
+                        <span>@{c.username}</span>
+                        {c.verified_at && (
+                          <VerifiedUserIcon
+                            fontSize="inherit"
+                            color="success"
+                            titleAccess={`Verificado ${new Date(
+                              c.verified_at,
+                            ).toLocaleDateString()}`}
+                          />
+                        )}
+                      </Stack>
+                    }
                     secondary={
                       c.display_name
                         ? `${c.display_name} · ${formatFingerprintShort(
