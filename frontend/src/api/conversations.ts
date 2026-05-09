@@ -1,3 +1,4 @@
+import type { AttachmentSummary } from "./attachments";
 import { get, post } from "./client";
 
 export type MessageDirection = "outgoing" | "incoming";
@@ -10,6 +11,7 @@ export type MessagePublic = {
   created_at: string;
   sent_at: string | null;
   received_at: string | null;
+  attachments: AttachmentSummary[];
 };
 
 export type PullSummary = {
@@ -27,11 +29,12 @@ export const fetchMessages = (username: string, signal?: AbortSignal) =>
 export const sendMessage = (
   username: string,
   body: string,
+  attachmentIds: string[] = [],
   signal?: AbortSignal,
 ) =>
   post<MessagePublic>(
     `/api/conversations/${encodeURIComponent(username)}/messages`,
-    { body },
+    { body, attachment_ids: attachmentIds },
     signal,
   );
 

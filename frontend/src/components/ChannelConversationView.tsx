@@ -15,17 +15,26 @@ import {
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import RefreshIcon from "@mui/icons-material/Refresh";
 
-import { ApiError } from "../api/client";
+import { uploadAttachment } from "../api/attachments";
 import {
   ChannelMessagePublic,
   ChannelSendSummary,
   fetchChannelMessages,
   sendChannelMessage,
 } from "../api/channelMessages";
+import { ApiError } from "../api/client";
 import { pullMessages } from "../api/conversations";
 import { ChannelPublic } from "../api/workspaces";
+import {
+  AttachmentComposer,
+  MessageAttachmentChips,
+  PendingAttachment,
+} from "./AttachmentControls";
 
 const POLL_INTERVAL_MS = 4000;
+
+let _tempIdCounter = 0;
+const nextTempId = () => `pa-ch-${Date.now()}-${++_tempIdCounter}`;
 
 export function ChannelConversationView({
   channel,
@@ -40,6 +49,7 @@ export function ChannelConversationView({
 }) {
   const [messages, setMessages] = useState<ChannelMessagePublic[] | null>(null);
   const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [pullStatus, setPullStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -108,16 +118,73 @@ export function ChannelConversationView({
     }
   }, [messages?.length]);
 
+  const handleAddFiles = useCallback((files: FileList) => {
+    const items = Array.from(files);
+    items.forEach((file) => {
+      const tempId = nextTempId();
+      setPending((prev) => [
+        ...prev,
+        {
+          state: "uploading",
+          tempId,
+          filename: file.name,
+          size: file.size,
+        },
+      ]);
+      uploadAttachment(file)
+        .then((uploaded) => {
+          setPending((prev) =>
+            prev.map((p) =>
+              p.tempId === tempId
+                ? { state: "ready", tempId, uploaded }
+                : p,
+            ),
+          );
+        })
+        .catch((err) => {
+          const reason =
+            err instanceof ApiError ? err.message : "error de subida";
+          setPending((prev) =>
+            prev.map((p) =>
+              p.tempId === tempId
+                ? {
+                    state: "error",
+                    tempId,
+                    filename: file.name,
+                    reason,
+                  }
+                : p,
+            ),
+          );
+        });
+    });
+  }, []);
+
+  const handleRemovePending = useCallback((tempId: string) => {
+    setPending((prev) => prev.filter((p) => p.tempId !== tempId));
+  }, []);
+
+  const readyAttachmentIds = pending
+    .filter((p) => p.state === "ready")
+    .map((p) => (p as Extract<PendingAttachment, { state: "ready" }>).uploaded.id);
+  const hasUploading = pending.some((p) => p.state === "uploading");
+
   const handleSend = async (event: FormEvent) => {
     event.preventDefault();
     const body = draft.trim();
-    if (body.length === 0 || sending) return;
+    if ((body.length === 0 && readyAttachmentIds.length === 0) || sending) return;
+    if (hasUploading) return;
     setSending(true);
     setError(null);
     try {
-      const summary = await sendChannelMessage(channel.id, body);
+      const summary = await sendChannelMessage(
+        channel.id,
+        draft,
+        readyAttachmentIds,
+      );
       setLastSendSummary(summary);
       setDraft("");
+      setPending([]);
       await refresh();
     } catch (err) {
       setError(
@@ -225,6 +292,7 @@ export function ChannelConversationView({
               <Stack spacing={1}>
                 {messages.map((m) => {
                   const own = m.sender_username === ownUsername;
+                  const hasBody = m.body && m.body.length > 0;
                   return (
                     <Box
                       key={m.id}
@@ -255,12 +323,18 @@ export function ChannelConversationView({
                             : "text.primary",
                         }}
                       >
-                        <Typography
-                          variant="body2"
-                          sx={{ whiteSpace: "pre-wrap" }}
-                        >
-                          {m.body}
-                        </Typography>
+                        {hasBody && (
+                          <Typography
+                            variant="body2"
+                            sx={{ whiteSpace: "pre-wrap" }}
+                          >
+                            {m.body}
+                          </Typography>
+                        )}
+                        <MessageAttachmentChips
+                          attachments={m.attachments ?? []}
+                          ownBubble={own}
+                        />
                       </Box>
                       <Typography
                         variant="caption"
@@ -284,30 +358,41 @@ export function ChannelConversationView({
           </Box>
 
           <Stack
-            direction="row"
             spacing={1}
             component="form"
             onSubmit={handleSend}
           >
-            <TextField
-              placeholder={`Escribe en #${channel.name}`}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              fullWidth
-              size="small"
+            <AttachmentComposer
+              pending={pending}
+              onAdd={handleAddFiles}
+              onRemove={handleRemovePending}
               disabled={sending}
-              inputProps={{ maxLength: 8192 }}
             />
-            <Button
-              type="submit"
-              variant="contained"
-              disabled={sending || draft.trim().length === 0}
-              startIcon={
-                sending ? <CircularProgress size={16} color="inherit" /> : null
-              }
-            >
-              Enviar
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <TextField
+                placeholder={`Escribe en #${channel.name}`}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                fullWidth
+                size="small"
+                disabled={sending}
+                inputProps={{ maxLength: 8192 }}
+              />
+              <Button
+                type="submit"
+                variant="contained"
+                disabled={
+                  sending ||
+                  hasUploading ||
+                  (draft.trim().length === 0 && readyAttachmentIds.length === 0)
+                }
+                startIcon={
+                  sending ? <CircularProgress size={16} color="inherit" /> : null
+                }
+              >
+                Enviar
+              </Button>
+            </Stack>
           </Stack>
         </Stack>
       </CardContent>

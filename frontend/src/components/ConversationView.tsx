@@ -14,6 +14,7 @@ import {
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import RefreshIcon from "@mui/icons-material/Refresh";
 
+import { uploadAttachment } from "../api/attachments";
 import { ApiError } from "../api/client";
 import { ContactPublic } from "../api/contacts";
 import {
@@ -22,8 +23,16 @@ import {
   pullMessages,
   sendMessage,
 } from "../api/conversations";
+import {
+  AttachmentComposer,
+  MessageAttachmentChips,
+  PendingAttachment,
+} from "./AttachmentControls";
 
 const POLL_INTERVAL_MS = 4000;
+
+let _tempIdCounter = 0;
+const nextTempId = () => `pa-${Date.now()}-${++_tempIdCounter}`;
 
 export function ConversationView({
   contact,
@@ -34,6 +43,7 @@ export function ConversationView({
 }) {
   const [messages, setMessages] = useState<MessagePublic[] | null>(null);
   const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [pullStatus, setPullStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,15 +112,68 @@ export function ConversationView({
     }
   }, [messages?.length]);
 
+  const handleAddFiles = useCallback((files: FileList) => {
+    const items = Array.from(files);
+    items.forEach((file) => {
+      const tempId = nextTempId();
+      setPending((prev) => [
+        ...prev,
+        {
+          state: "uploading",
+          tempId,
+          filename: file.name,
+          size: file.size,
+        },
+      ]);
+      uploadAttachment(file)
+        .then((uploaded) => {
+          setPending((prev) =>
+            prev.map((p) =>
+              p.tempId === tempId
+                ? { state: "ready", tempId, uploaded }
+                : p,
+            ),
+          );
+        })
+        .catch((err) => {
+          const reason =
+            err instanceof ApiError ? err.message : "error de subida";
+          setPending((prev) =>
+            prev.map((p) =>
+              p.tempId === tempId
+                ? {
+                    state: "error",
+                    tempId,
+                    filename: file.name,
+                    reason,
+                  }
+                : p,
+            ),
+          );
+        });
+    });
+  }, []);
+
+  const handleRemovePending = useCallback((tempId: string) => {
+    setPending((prev) => prev.filter((p) => p.tempId !== tempId));
+  }, []);
+
+  const readyAttachmentIds = pending
+    .filter((p) => p.state === "ready")
+    .map((p) => (p as Extract<PendingAttachment, { state: "ready" }>).uploaded.id);
+  const hasUploading = pending.some((p) => p.state === "uploading");
+
   const handleSend = async (event: FormEvent) => {
     event.preventDefault();
     const body = draft.trim();
-    if (body.length === 0 || sending) return;
+    if ((body.length === 0 && readyAttachmentIds.length === 0) || sending) return;
+    if (hasUploading) return;
     setSending(true);
     setError(null);
     try {
-      await sendMessage(contact.username, body);
+      await sendMessage(contact.username, draft, readyAttachmentIds);
       setDraft("");
+      setPending([]);
       await refresh();
     } catch (err) {
       setError(
@@ -186,80 +249,100 @@ export function ConversationView({
               </Typography>
             ) : (
               <Stack spacing={1}>
-                {messages.map((m) => (
-                  <Box
-                    key={m.id}
-                    sx={{
-                      alignSelf:
-                        m.direction === "outgoing" ? "flex-end" : "flex-start",
-                      maxWidth: "75%",
-                    }}
-                  >
+                {messages.map((m) => {
+                  const own = m.direction === "outgoing";
+                  const hasBody = m.body && m.body.length > 0;
+                  return (
                     <Box
+                      key={m.id}
                       sx={{
-                        px: 1.5,
-                        py: 1,
-                        borderRadius: 2,
-                        backgroundColor:
-                          m.direction === "outgoing"
+                        alignSelf: own ? "flex-end" : "flex-start",
+                        maxWidth: "75%",
+                      }}
+                    >
+                      <Box
+                        sx={{
+                          px: 1.5,
+                          py: 1,
+                          borderRadius: 2,
+                          backgroundColor: own
                             ? "primary.main"
                             : "action.hover",
-                        color:
-                          m.direction === "outgoing"
+                          color: own
                             ? "primary.contrastText"
                             : "text.primary",
-                      }}
-                    >
-                      <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
-                        {m.body}
+                        }}
+                      >
+                        {hasBody && (
+                          <Typography
+                            variant="body2"
+                            sx={{ whiteSpace: "pre-wrap" }}
+                          >
+                            {m.body}
+                          </Typography>
+                        )}
+                        <MessageAttachmentChips
+                          attachments={m.attachments ?? []}
+                          ownBubble={own}
+                        />
+                      </Box>
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{
+                          display: "block",
+                          textAlign: own ? "right" : "left",
+                          mt: 0.25,
+                        }}
+                      >
+                        {new Date(m.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
                       </Typography>
                     </Box>
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{
-                        display: "block",
-                        textAlign:
-                          m.direction === "outgoing" ? "right" : "left",
-                        mt: 0.25,
-                      }}
-                    >
-                      {new Date(m.created_at).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </Typography>
-                  </Box>
-                ))}
+                  );
+                })}
               </Stack>
             )}
           </Box>
 
           <Stack
-            direction="row"
             spacing={1}
             component="form"
             onSubmit={handleSend}
           >
-            <TextField
-              placeholder={`Escribe un mensaje a @${contact.username}`}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              fullWidth
-              size="small"
+            <AttachmentComposer
+              pending={pending}
+              onAdd={handleAddFiles}
+              onRemove={handleRemovePending}
               disabled={sending}
-              inputProps={{ maxLength: 8192 }}
             />
-            <Button
-              type="submit"
-              variant="contained"
-              disabled={sending || draft.trim().length === 0}
-              startIcon={
-                sending ? <CircularProgress size={16} color="inherit" /> : null
-              }
-            >
-              Enviar
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <TextField
+                placeholder={`Escribe un mensaje a @${contact.username}`}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                fullWidth
+                size="small"
+                disabled={sending}
+                inputProps={{ maxLength: 8192 }}
+              />
+              <Button
+                type="submit"
+                variant="contained"
+                disabled={
+                  sending ||
+                  hasUploading ||
+                  (draft.trim().length === 0 && readyAttachmentIds.length === 0)
+                }
+                startIcon={
+                  sending ? <CircularProgress size={16} color="inherit" /> : null
+                }
+              >
+                Enviar
+              </Button>
+            </Stack>
           </Stack>
         </Stack>
       </CardContent>

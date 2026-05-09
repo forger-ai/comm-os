@@ -44,6 +44,7 @@ from app.crypto import (
 )
 from app.database import get_session
 from app.models import (
+    Attachment,
     Channel,
     ChannelMember,
     ChannelMessage,
@@ -86,7 +87,15 @@ KIND_CHANNEL_MESSAGE = "channel_message"
 
 
 class SendMessageRequest(BaseModel):
-    body: str = Field(min_length=1, max_length=8192)
+    body: str = Field(default="", max_length=8192)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class AttachmentSummary(BaseModel):
+    id: str
+    filename: str
+    mime: str
+    size: int
 
 
 class MessagePublic(BaseModel):
@@ -97,6 +106,7 @@ class MessagePublic(BaseModel):
     created_at: datetime
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
+    attachments: list[AttachmentSummary] = []
 
 
 class PullSummary(BaseModel):
@@ -142,7 +152,10 @@ def _associated_data(*, initiator_pub: bytes, responder_pub: bytes) -> bytes:
     return initiator_pub + responder_pub
 
 
-def _to_message_public(msg: Message) -> MessagePublic:
+def _to_message_public(msg: Message, db: DbSession) -> MessagePublic:
+    rows = db.exec(
+        select(Attachment).where(Attachment.message_id == msg.id)
+    ).all()
     return MessagePublic(
         id=msg.id,
         direction=msg.direction,
@@ -151,7 +164,94 @@ def _to_message_public(msg: Message) -> MessagePublic:
         created_at=msg.created_at,
         sent_at=msg.sent_at,
         received_at=msg.received_at,
+        attachments=[
+            AttachmentSummary(
+                id=a.id, filename=a.filename, mime=a.mime, size=a.size
+            )
+            for a in rows
+        ],
     )
+
+
+def _resolve_outgoing_attachments(
+    db: DbSession, attachment_ids: list[str]
+) -> list[Attachment]:
+    if not attachment_ids:
+        return []
+    out: list[Attachment] = []
+    for attachment_id in attachment_ids:
+        attachment = db.get(Attachment, attachment_id)
+        if attachment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"attachment_not_found:{attachment_id}",
+            )
+        if attachment.direction != "outgoing":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"attachment_not_outgoing:{attachment_id}",
+            )
+        if (
+            attachment.message_id is not None
+            or attachment.channel_message_id is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"attachment_already_linked:{attachment_id}",
+            )
+        out.append(attachment)
+    return out
+
+
+def _envelope_attachments(attachments: list[Attachment]) -> list[dict[str, Any]]:
+    return [
+        {
+            "blob_id": a.relay_blob_id,
+            "aead_key_hex": a.aead_key.hex(),
+            "filename": a.filename,
+            "mime": a.mime,
+            "size": a.size,
+        }
+        for a in attachments
+    ]
+
+
+def _persist_incoming_attachments(
+    db: DbSession,
+    message_id: Optional[str],
+    channel_message_id: Optional[str],
+    payload_attachments: Any,
+) -> int:
+    if not isinstance(payload_attachments, list):
+        return 0
+    persisted = 0
+    for entry in payload_attachments:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            blob_id = entry["blob_id"]
+            aead_key = bytes.fromhex(entry["aead_key_hex"])
+            filename = entry.get("filename") or "unnamed"
+            mime = entry.get("mime") or "application/octet-stream"
+            size = int(entry.get("size", 0))
+        except (KeyError, ValueError, TypeError):
+            continue
+        if not isinstance(blob_id, str) or not blob_id:
+            continue
+        db.add(
+            Attachment(
+                message_id=message_id,
+                channel_message_id=channel_message_id,
+                direction="incoming",
+                filename=filename,
+                mime=mime,
+                size=size,
+                aead_key=aead_key,
+                relay_blob_id=blob_id,
+            )
+        )
+        persisted += 1
+    return persisted
 
 
 def _build_envelope(
@@ -522,14 +622,20 @@ def _dispatch_decrypted_payload(
             body = decoded.get("body")
             if not isinstance(body, str):
                 return "user_message_missing_body"
-            db.add(
-                Message(
-                    contact_id=contact.id,
-                    direction="incoming",
-                    body=body,
-                    status="received",
-                    received_at=received_at,
-                )
+            message = Message(
+                contact_id=contact.id,
+                direction="incoming",
+                body=body,
+                status="received",
+                received_at=received_at,
+            )
+            db.add(message)
+            db.flush()
+            _persist_incoming_attachments(
+                db,
+                message_id=message.id,
+                channel_message_id=None,
+                payload_attachments=decoded.get("attachments"),
             )
             return ""
         if kind == KIND_SKDM:
@@ -685,16 +791,33 @@ def _process_channel_message(
     pck.updated_at = _utcnow()
     db.add(pck)
 
-    db.add(
-        ChannelMessage(
-            channel_id=channel_id,
-            sender_username=contact.username,
-            direction="incoming",
-            body=plaintext.decode("utf-8", errors="replace"),
-            distribution_id=ciphertext.distribution_id,
-            iteration=ciphertext.iteration,
-            received_at=received_at,
-        )
+    body_text = plaintext.decode("utf-8", errors="replace")
+    attachments_payload: Optional[list[Any]] = None
+    try:
+        decoded_inner = json.loads(body_text)
+    except json.JSONDecodeError:
+        decoded_inner = None
+    if isinstance(decoded_inner, dict) and "body" in decoded_inner:
+        body_text = decoded_inner.get("body") or ""
+        attachments_payload = decoded_inner.get("attachments")
+
+    channel_message = ChannelMessage(
+        channel_id=channel_id,
+        sender_username=contact.username,
+        direction="incoming",
+        body=body_text,
+        distribution_id=ciphertext.distribution_id,
+        iteration=ciphertext.iteration,
+        received_at=received_at,
+    )
+    db.add(channel_message)
+    db.flush()
+
+    _persist_incoming_attachments(
+        db,
+        message_id=None,
+        channel_message_id=channel_message.id,
+        payload_attachments=attachments_payload,
     )
     return ""
 
@@ -744,7 +867,7 @@ def list_messages(
         .where(Message.contact_id == contact.id)
         .order_by(Message.created_at.asc())
     ).all()
-    return [_to_message_public(m) for m in rows]
+    return [_to_message_public(m, db) for m in rows]
 
 
 @router.post(
@@ -760,8 +883,20 @@ async def send_message(
     identity = _require_identity(db)
     contact = _contact_or_404(db, username)
 
+    if not payload.body.strip() and not payload.attachment_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="body_or_attachments_required",
+        )
+
+    attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
+
     wrapped = json.dumps(
-        {"kind": KIND_USER_MESSAGE, "body": payload.body}
+        {
+            "kind": KIND_USER_MESSAGE,
+            "body": payload.body,
+            "attachments": _envelope_attachments(attachments),
+        }
     ).encode("utf-8")
     await send_one_to_one_payload(db, identity, contact, wrapped)
 
@@ -774,9 +909,15 @@ async def send_message(
         sent_at=now,
     )
     db.add(message)
+    db.flush()
+
+    for attachment in attachments:
+        attachment.message_id = message.id
+        db.add(attachment)
+
     db.commit()
     db.refresh(message)
-    return _to_message_public(message)
+    return _to_message_public(message, db)
 
 
 @router.post("/pull", response_model=PullSummary)

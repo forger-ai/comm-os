@@ -42,6 +42,7 @@ from app.crypto import (
 )
 from app.database import get_session
 from app.models import (
+    Attachment,
     Channel,
     ChannelMember,
     ChannelMessage,
@@ -54,10 +55,14 @@ from app.models import (
 from app.routers.conversations import (
     KIND_CHANNEL_MESSAGE,
     KIND_SKDM,
+    AttachmentSummary,
     _channel_associated_data,
+    _envelope_attachments,
+    _resolve_outgoing_attachments,
     _utcnow,
     send_one_to_one_payload,
 )
+from sqlalchemy import select as sa_select
 
 router = APIRouter(tags=["channel_messages"])
 
@@ -65,7 +70,8 @@ log = logging.getLogger(__name__)
 
 
 class SendChannelMessageRequest(BaseModel):
-    body: str = Field(min_length=1, max_length=8192)
+    body: str = Field(default="", max_length=8192)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class ChannelMessagePublic(BaseModel):
@@ -78,6 +84,7 @@ class ChannelMessagePublic(BaseModel):
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
     created_at: datetime
+    attachments: list[AttachmentSummary] = []
 
 
 class ChannelSendSummary(BaseModel):
@@ -121,7 +128,12 @@ def _require_membership(db: DbSession, channel: Channel, username: str) -> None:
         )
 
 
-def _to_public(message: ChannelMessage) -> ChannelMessagePublic:
+def _to_public(message: ChannelMessage, db: DbSession) -> ChannelMessagePublic:
+    rows = db.exec(
+        select(Attachment).where(
+            Attachment.channel_message_id == message.id
+        )
+    ).all()
     return ChannelMessagePublic(
         id=message.id,
         channel_id=message.channel_id,
@@ -132,6 +144,12 @@ def _to_public(message: ChannelMessage) -> ChannelMessagePublic:
         sent_at=message.sent_at,
         received_at=message.received_at,
         created_at=message.created_at,
+        attachments=[
+            AttachmentSummary(
+                id=a.id, filename=a.filename, mime=a.mime, size=a.size
+            )
+            for a in rows
+        ],
     )
 
 
@@ -151,7 +169,7 @@ def list_channel_messages(
         .where(ChannelMessage.channel_id == channel_id)
         .order_by(ChannelMessage.created_at.asc())
     ).all()
-    return [_to_public(m) for m in rows]
+    return [_to_public(m, db) for m in rows]
 
 
 @router.post(
@@ -210,11 +228,25 @@ async def send_channel_message(
         "distribution": distribution_from_state(sender_state).to_dict(),
     }
 
-    # Encrypt the body with the sender chain at the current iteration.
+    if not payload.body.strip() and not payload.attachment_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="body_or_attachments_required",
+        )
+
+    attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
+
+    # Encrypt a JSON wrapper so attachment metadata stays under the
+    # group cipher (the relay only sees the outer ciphertext).
+    inner = json.dumps(
+        {
+            "body": payload.body,
+            "attachments": _envelope_attachments(attachments),
+        }
+    ).encode("utf-8")
+
     associated_data = _channel_associated_data(channel.id, identity.username)
-    ciphertext = encrypt_group(
-        sender_state, payload.body.encode("utf-8"), associated_data
-    )
+    ciphertext = encrypt_group(sender_state, inner, associated_data)
 
     channel_message_payload = {
         "kind": KIND_CHANNEL_MESSAGE,
@@ -283,11 +315,17 @@ async def send_channel_message(
         sent_at=_utcnow(),
     )
     db.add(message)
+    db.flush()
+
+    for attachment in attachments:
+        attachment.channel_message_id = message.id
+        db.add(attachment)
+
     db.commit()
     db.refresh(message)
 
     return ChannelSendSummary(
-        message=_to_public(message),
+        message=_to_public(message, db),
         delivered_to=delivered_to,
         skdm_sent_to=skdm_sent_to,
         skipped=skipped,

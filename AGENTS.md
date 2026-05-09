@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + Fase 2 complete + Fase 3 search landed (v0.3.0). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments (the rest of Fase 3) are still planned. Multi-device sync and relay fan-out are open follow-ups.
+- status: Fase 1 complete + Fase 2 complete + Fase 3 complete (v0.3.2). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + download UI on the frontend. Multi-device sync and relay fan-out are open follow-ups.
 
 ## Functional Goal
 
@@ -41,7 +41,7 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.1.6)
+### What It Does Today (v0.3.2)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.
@@ -75,9 +75,9 @@ These phases are planned. They are not active functionality at v0.1.0.
 
 - **Fase 1 — DM 1:1.** Direct messages with end-to-end encryption (Double Ratchet) and a thin relay for delivery. **Implemented in v0.1.6.**
 - **Fase 2 — Workspaces and channels.** Group chat using Sender Keys with workspace, channel, and member management. Workspace and channel CRUD landed in v0.2.0; group encryption and channel messaging are still in progress.
-- **Fase 3 — Files and search.** Encrypted attachments stored locally and full-text search across local history.
+- **Fase 3 — Files and search.** Encrypted attachments stored locally and full-text search across local history. **Implemented in v0.3.2.**
 
-Fase 3 is still planned and not yet available.
+Fase 3 is now complete: encrypted attachments are wired into both 1:1 and channel envelopes, with a paperclip + per-attachment download UI on the frontend.
 
 ## Capabilities You Must Not Assume
 

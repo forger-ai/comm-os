@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.3.2",
+      "summary": "Wires encrypted attachments into 1:1 and channel messages, plus frontend compose + download UI (closes Fase 3).",
+      "changes": [
+        "Outgoing 1:1 and channel messages now carry attachment metadata (blob_id + per-file AEAD key + filename + mime + size) inside the encrypted message wrapper, so recipients learn the key without exposing it to the relay.",
+        "Receive-side dispatcher persists incoming Attachment rows for both kinds with direction='incoming'; on first download the backend fetches the relay blob with the embedded key.",
+        "POST /api/conversations/{username}/messages and POST /api/channels/{id}/messages accept attachment_ids: list[str] (max 10) and reject empty body+no-attachments with 400 body_or_attachments_required. Attachments cannot be reused across messages (409 attachment_already_linked).",
+        "MessagePublic and ChannelMessagePublic responses include attachments: AttachmentSummary[] (id, filename, mime, size).",
+        "Frontend: paperclip button in the compose row of both ConversationView and ChannelConversationView, multi-file picker, pending-upload chips with progress + remove, and download chips on each bubble that trigger /api/attachments/{id}/content with the original filename.",
+        "Tests: 3 new pytest cases (136 total green) covering 1:1 and channel attachment send + receive wire-up, plus reject-empty and reject-already-linked guards. Frontend builds clean."
+      ]
+    },
     {
       "version": "0.3.1",
       "summary": "Adds encrypted attachment uploads and downloads (Fase 3, half 2 — backend only).",

@@ -1,3 +1,4 @@
+import type { AttachmentSummary } from "./attachments";
 import { get, post } from "./client";
 
 export type ChannelMessagePublic = {
@@ -10,6 +11,7 @@ export type ChannelMessagePublic = {
   sent_at: string | null;
   received_at: string | null;
   created_at: string;
+  attachments: AttachmentSummary[];
 };
 
 export type ChannelSendSummary = {
@@ -31,10 +33,11 @@ export const fetchChannelMessages = (
 export const sendChannelMessage = (
   channelId: string,
   body: string,
+  attachmentIds: string[] = [],
   signal?: AbortSignal,
 ) =>
   post<ChannelSendSummary>(
     `/api/channels/${encodeURIComponent(channelId)}/messages`,
-    { body },
+    { body, attachment_ids: attachmentIds },
     signal,
   );
