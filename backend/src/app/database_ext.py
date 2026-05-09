@@ -40,6 +40,24 @@ def _migrate_identity_seed() -> None:
             conn.execute(text("ALTER TABLE identity ADD COLUMN seed BLOB"))
 
 
+def _migrate_identity_device_id() -> None:
+    """Add `device_id` to `identity` for multi-device installs.
+
+    Existing single-device identities keep `device_id=1`. Adding the
+    column with NOT NULL DEFAULT 1 backfills existing rows in place.
+    """
+    with engine.begin() as conn:
+        rows = conn.execute(text("PRAGMA table_info(identity)")).fetchall()
+        names = {row[1] for row in rows}
+        if rows and "device_id" not in names:
+            conn.execute(
+                text(
+                    "ALTER TABLE identity "
+                    "ADD COLUMN device_id INTEGER NOT NULL DEFAULT 1"
+                )
+            )
+
+
 def _migrate_message_search() -> None:
     """Create the FTS5 virtual table that backs local full-text search.
 
@@ -133,4 +151,5 @@ def init_app_db() -> None:
     init_db()
     _migrate_session_initiated_by_us()
     _migrate_identity_seed()
+    _migrate_identity_device_id()
     _migrate_message_search()

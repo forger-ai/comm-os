@@ -76,6 +76,25 @@ def test_bundle_returns_signed_prekey_and_100_opks(client):
     assert body["one_time_prekeys"][-1]["key_id"] == 100
 
 
+def test_bundle_defaults_to_device_id_one(client):
+    """A freshly-initialized identity declares `device_id=1` so legacy
+    relays without multi-device support keep working."""
+    _init(client)
+    body = client.get("/api/identity/bundle").json()
+    assert body["device_id"] == 1
+
+
+def test_publish_sends_device_id_to_relay(client, mock_relay):
+    """The publish payload reaching the relay carries `device_id=1`."""
+    _init(client)
+    response = client.post("/api/identity/publish")
+    assert response.status_code == 200
+    assert mock_relay.publish_calls, "expected publish_bundle to be called"
+    last = mock_relay.publish_calls[-1]
+    assert last["payload"]["device_id"] == 1
+    assert last["auth"].device_id == 1
+
+
 def test_recovery_phrase_round_trips_to_same_keys(client):
     _init(client)
     me = client.get("/api/identity/me").json()

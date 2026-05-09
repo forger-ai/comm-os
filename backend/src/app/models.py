@@ -17,10 +17,19 @@ def new_uuid() -> str:
 
 
 class Identity(SQLModel, table=True):
-    """The local user's own identity. Exactly one row per installation."""
+    """The local user's own identity. Exactly one row per installation.
+
+    Multi-device addressing: a single user may run more than one device
+    (laptop + desktop, etc.); each device has a separate identity row
+    with its own keypair, pre-keys, and Double Ratchet sessions, but they
+    share the same `username`. The `device_id` field disambiguates them
+    on the wire (it is sent in `X-CommOs-Device-Id` to the relay and in
+    every fan-out target). Legacy single-device installs are `device_id=1`.
+    """
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
     username: str = Field(index=True, unique=True)
+    device_id: int = Field(default=1)
     display_name: str
     registration_id: int
     seed: Optional[bytes] = None

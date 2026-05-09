@@ -1,8 +1,19 @@
 {
   "name": "comm-os",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.4.0",
+      "summary": "Multi-device foundation (Fase A) — per-device addressing on the relay wire format.",
+      "changes": [
+        "Adds `device_id` to the `Identity` table (default 1, idempotent migration). Every signed relay request now carries `X-CommOs-Device-Id`, and the publish payload declares `device_id` so the relay can key bundles per device.",
+        "`RelayCredentials` gains `device_id`; the relay client sends `from_device_id` and `to_device_id` on `/messages`, supports `?device_id=N` on `/bundle` and `/bundle/{u}/stats`, and exposes a new `fetch_bundles(username) -> list[FetchedBundle]` for enumerating all of a peer's devices.",
+        "Backward-compatible: existing single-device installs keep working as `device_id=1`. No user-visible changes yet — multi-device fan-out (Fase B), self-linking (C), and channel SKDM-to-own-devices (D) ship in follow-up commits.",
+        "Pairs with comm-os-relay v0.7.0 which keys `StoredBundle`, OPK pool, and pending queue on `(username, device_id)`, adds `GET /bundles/{username}` to enumerate devices, and validates that signed `from_device_id` matches the asserting device.",
+        "Backend: 138 tests green (2 new) confirming the bundle response includes `device_id` and the publish payload reaches the relay with the right value."
+      ]
+    },
     {
       "version": "0.3.3",
       "summary": "Polishes attachment UX with inline image previews and drag-and-drop uploads.",

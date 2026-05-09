@@ -66,6 +66,7 @@ class PreKeyPublic(BaseModel):
 
 class IdentityBundle(BaseModel):
     username: str
+    device_id: int = 1
     display_name: str
     registration_id: int
     identity_public_key: str
@@ -285,6 +286,7 @@ def refill_prekeys(
     auth = RelayCredentials(
         username=identity.username,
         signing_private_key=identity.signing_private_key,
+        device_id=identity.device_id,
     )
     try:
         relay_publish_bundle(bundle.model_dump(), auth)
@@ -395,6 +397,7 @@ def _build_public_bundle(session: Session) -> IdentityBundle:
 
     return IdentityBundle(
         username=identity.username,
+        device_id=identity.device_id,
         display_name=identity.display_name,
         registration_id=identity.registration_id,
         identity_public_key=identity.identity_public_key.hex(),
@@ -437,6 +440,7 @@ def publish_to_relay(
     auth = RelayCredentials(
         username=identity.username,
         signing_private_key=identity.signing_private_key,
+        device_id=identity.device_id,
     )
     try:
         relay_publish_bundle(payload, auth)

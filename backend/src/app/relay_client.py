@@ -28,12 +28,21 @@ def _relay_base_url() -> str:
     return (raw or DEFAULT_RELAY_URL).rstrip("/")
 
 
+DEFAULT_DEVICE_ID = 1
+
+
 @dataclass(frozen=True)
 class RelayCredentials:
-    """Material needed to sign authenticated requests to the relay."""
+    """Material needed to sign authenticated requests to the relay.
+
+    Multi-device clients pass `device_id` so the relay can resolve the
+    matching per-device signing key. Default is 1 — the legacy
+    single-device assumption.
+    """
 
     username: str
     signing_private_key: bytes
+    device_id: int = DEFAULT_DEVICE_ID
 
 
 @dataclass(frozen=True)
@@ -58,6 +67,7 @@ class FetchedBundle:
     signing_public_key: bytes
     signed_prekey: FetchedSignedPreKey
     one_time_prekey: Optional[FetchedOneTimePreKey]
+    device_id: int = DEFAULT_DEVICE_ID
 
 
 @dataclass(frozen=True)
@@ -65,6 +75,7 @@ class PendingRelayMessage:
     from_username: str
     received_at: datetime
     envelope: dict[str, Any]
+    from_device_id: int = DEFAULT_DEVICE_ID
 
 
 class RelayUnavailable(Exception):
@@ -108,6 +119,7 @@ def _sign_headers(
     signature = SigningKey(auth.signing_private_key).sign(canonical).signature
     return {
         "X-CommOs-Username": auth.username,
+        "X-CommOs-Device-Id": str(auth.device_id),
         "X-CommOs-Signature": signature.hex(),
         "X-CommOs-Timestamp": timestamp,
         "X-CommOs-Nonce": nonce,
@@ -169,14 +181,18 @@ class BundleStats:
     pending_messages: int
 
 
-def fetch_bundle_stats(username: str) -> BundleStats:
+def fetch_bundle_stats(
+    username: str, device_id: int = DEFAULT_DEVICE_ID
+) -> BundleStats:
     """Read the relay's count of remaining OPKs and pending messages.
 
-    Public read; the relay rate-limits this per IP.
+    Public read; the relay rate-limits this per IP. Multi-device callers
+    pass `device_id` to scope the counts to a specific device.
     """
     url = f"{_relay_base_url()}/bundle/{username}/stats"
+    params = {"device_id": device_id} if device_id != DEFAULT_DEVICE_ID else None
     try:
-        response = httpx.get(url, timeout=10.0)
+        response = httpx.get(url, params=params, timeout=10.0)
     except httpx.HTTPError as error:
         raise RelayUnavailable(str(error)) from error
 
@@ -192,24 +208,12 @@ def fetch_bundle_stats(username: str) -> BundleStats:
     )
 
 
-def fetch_bundle(username: str) -> FetchedBundle:
-    """Fetch a bundle from the relay. Public read; no signature required."""
-    url = f"{_relay_base_url()}/bundle/{username}"
-    try:
-        response = httpx.get(url, timeout=10.0)
-    except httpx.HTTPError as error:
-        raise RelayUnavailable(str(error)) from error
-
-    if response.status_code == 404:
-        raise RelayBundleNotFound(username)
-    if response.status_code != 200:
-        raise RelayError(response.status_code, response.text)
-
-    body = response.json()
+def _hydrate_bundle(body: dict[str, Any]) -> FetchedBundle:
     spk = body["signed_prekey"]
     opk = body.get("one_time_prekey")
     return FetchedBundle(
         username=body["username"],
+        device_id=body.get("device_id", DEFAULT_DEVICE_ID),
         display_name=body["display_name"],
         registration_id=body["registration_id"],
         identity_public_key=bytes.fromhex(body["identity_public_key"]),
@@ -230,21 +234,69 @@ def fetch_bundle(username: str) -> FetchedBundle:
     )
 
 
+def fetch_bundle(
+    username: str, device_id: int = DEFAULT_DEVICE_ID
+) -> FetchedBundle:
+    """Fetch a single device's bundle from the relay.
+
+    Public read; no signature required. Defaults to `device_id=1` to
+    match legacy single-device clients.
+    """
+    url = f"{_relay_base_url()}/bundle/{username}"
+    params = {"device_id": device_id} if device_id != DEFAULT_DEVICE_ID else None
+    try:
+        response = httpx.get(url, params=params, timeout=10.0)
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    if response.status_code == 404:
+        raise RelayBundleNotFound(username)
+    if response.status_code != 200:
+        raise RelayError(response.status_code, response.text)
+
+    return _hydrate_bundle(response.json())
+
+
+def fetch_bundles(username: str) -> list[FetchedBundle]:
+    """Enumerate every registered device's bundle for a username.
+
+    Multi-device fan-out callers use this to encrypt to every peer
+    device. Each call consumes one one-time pre-key per device.
+    """
+    url = f"{_relay_base_url()}/bundles/{username}"
+    try:
+        response = httpx.get(url, timeout=10.0)
+    except httpx.HTTPError as error:
+        raise RelayUnavailable(str(error)) from error
+
+    if response.status_code == 404:
+        raise RelayBundleNotFound(username)
+    if response.status_code != 200:
+        raise RelayError(response.status_code, response.text)
+
+    body = response.json()
+    return [_hydrate_bundle(b) for b in body.get("bundles", [])]
+
+
 def post_message(
     *,
     to_username: str,
     envelope: dict[str, Any],
     auth: RelayCredentials,
+    to_device_id: int = DEFAULT_DEVICE_ID,
 ) -> None:
     """Hand an opaque envelope to the relay for delivery.
 
-    The signed sender (auth.username) is the from_username on the wire;
-    the relay rejects mismatches.
+    The signed sender (`auth.username`, `auth.device_id`) is the
+    from-side on the wire; `to_device_id` selects which of the
+    recipient's devices receives this envelope.
     """
     url = f"{_relay_base_url()}/messages"
     payload = {
         "from_username": auth.username,
+        "from_device_id": auth.device_id,
         "to_username": to_username,
+        "to_device_id": to_device_id,
         "envelope": envelope,
     }
     body = json.dumps(payload).encode("utf-8")
@@ -266,7 +318,7 @@ def post_message(
 
 
 def pull_pending(auth: RelayCredentials) -> list[PendingRelayMessage]:
-    """Drain pending messages addressed to the authenticated username."""
+    """Drain pending messages addressed to the authenticated device."""
     url = f"{_relay_base_url()}/messages/pending/{auth.username}"
     headers = _sign_headers(
         method="GET",
@@ -287,6 +339,7 @@ def pull_pending(auth: RelayCredentials) -> list[PendingRelayMessage]:
     return [
         PendingRelayMessage(
             from_username=item["from_username"],
+            from_device_id=item.get("from_device_id", DEFAULT_DEVICE_ID),
             received_at=datetime.fromisoformat(item["received_at"]),
             envelope=item["envelope"],
         )

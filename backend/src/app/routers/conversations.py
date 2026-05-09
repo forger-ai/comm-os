@@ -133,6 +133,7 @@ def _credentials(identity: Identity) -> RelayCredentials:
     return RelayCredentials(
         username=identity.username,
         signing_private_key=identity.signing_private_key,
+        device_id=identity.device_id,
     )
 
 
