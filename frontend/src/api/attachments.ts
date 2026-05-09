@@ -69,6 +69,31 @@ export async function downloadAttachment(
   URL.revokeObjectURL(url);
 }
 
+/**
+ * Fetch attachment bytes from the local backend (decrypted on the fly)
+ * as a Blob. Caller is responsible for revoking the resulting object URL.
+ */
+export async function fetchAttachmentBlob(
+  attachmentId: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/attachments/${encodeURIComponent(attachmentId)}/content`,
+    { signal },
+  );
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const body = (await response.json()) as { detail?: string };
+      if (body?.detail) detail = body.detail;
+    } catch {
+      // ignore
+    }
+    throw new ApiError(response.status, detail);
+  }
+  return response.blob();
+}
+
 export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;

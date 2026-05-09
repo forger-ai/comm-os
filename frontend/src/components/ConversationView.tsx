@@ -25,6 +25,7 @@ import {
 } from "../api/conversations";
 import {
   AttachmentComposer,
+  FileDropZone,
   MessageAttachmentChips,
   PendingAttachment,
 } from "./AttachmentControls";
@@ -222,6 +223,11 @@ export function ConversationView({
           )}
           {error && <Alert severity="error">{error}</Alert>}
 
+          <FileDropZone
+            onFiles={handleAddFiles}
+            disabled={sending}
+            hint={`Suelta los archivos para enviarlos a @${contact.username}`}
+          >
           <Box
             ref={scrollRef}
             sx={{
@@ -306,6 +312,7 @@ export function ConversationView({
               </Stack>
             )}
           </Box>
+          </FileDropZone>
 
           <Stack
             spacing={1}

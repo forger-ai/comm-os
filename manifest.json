@@ -1,8 +1,17 @@
 {
   "name": "comm-os",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.3.3",
+      "summary": "Polishes attachment UX with inline image previews and drag-and-drop uploads.",
+      "changes": [
+        "Image attachments (mime image/*, ≤5 MB) now render as inline thumbnails in the bubble instead of a generic file chip. Clicking the thumbnail downloads the original.",
+        "Both ConversationView and ChannelConversationView now accept drag-and-drop file uploads onto the message scroll area, with a visual drop hint while dragging.",
+        "Backend unchanged; both flows reuse the existing /api/attachments/{id}/content endpoint and per-attachment AEAD key. Object URLs are revoked on unmount to prevent memory leaks."
+      ]
+    },
     {
       "version": "0.3.2",
       "summary": "Wires encrypted attachments into 1:1 and channel messages, plus frontend compose + download UI (closes Fase 3).",

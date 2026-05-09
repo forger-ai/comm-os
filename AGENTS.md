@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + Fase 2 complete + Fase 3 complete (v0.3.2). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + download UI on the frontend. Multi-device sync and relay fan-out are open follow-ups.
+- status: Fase 1 complete + Fase 2 complete + Fase 3 complete (v0.3.3). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device sync and relay fan-out are open follow-ups.
 
 ## Functional Goal
 
@@ -41,7 +41,7 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.3.2)
+### What It Does Today (v0.3.3)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.

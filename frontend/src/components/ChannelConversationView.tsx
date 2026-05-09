@@ -27,6 +27,7 @@ import { pullMessages } from "../api/conversations";
 import { ChannelPublic } from "../api/workspaces";
 import {
   AttachmentComposer,
+  FileDropZone,
   MessageAttachmentChips,
   PendingAttachment,
 } from "./AttachmentControls";
@@ -258,6 +259,11 @@ export function ChannelConversationView({
           )}
           {error && <Alert severity="error">{error}</Alert>}
 
+          <FileDropZone
+            onFiles={handleAddFiles}
+            disabled={sending}
+            hint={`Suelta los archivos para enviarlos a #${channel.name}`}
+          >
           <Box
             ref={scrollRef}
             sx={{
@@ -356,6 +362,7 @@ export function ChannelConversationView({
               </Stack>
             )}
           </Box>
+          </FileDropZone>
 
           <Stack
             spacing={1}
