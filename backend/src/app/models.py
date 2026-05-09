@@ -101,16 +101,26 @@ class Session(SQLModel, table=True):
 
 
 class Message(SQLModel, table=True):
-    """A message in a 1:1 conversation, stored as plaintext after decryption."""
+    """A message in a 1:1 conversation, stored as plaintext after decryption.
+
+    `client_id` is a sender-generated UUID that identifies the message
+    *across devices*. The local `id` field differs per receiving device
+    (each persisted row has its own primary key); edit / delete /
+    reaction envelopes reference `client_id` so every device can locate
+    the same logical message in its local DB.
+    """
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
     contact_id: str = Field(foreign_key="contact.id", index=True)
+    client_id: Optional[str] = Field(default=None, index=True)
     direction: str
     body: str
     status: str = Field(default="queued", index=True)
     relay_message_id: Optional[str] = None
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
+    edited_at: Optional[datetime] = None
+    deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
@@ -219,10 +229,15 @@ class PeerChannelKey(SQLModel, table=True):
 
 
 class ChannelMessage(SQLModel, table=True):
-    """A plaintext channel message in local history."""
+    """A plaintext channel message in local history.
+
+    `client_id` mirrors `Message.client_id`: a sender-issued UUID used
+    as the cross-device handle for edit/delete/reaction envelopes.
+    """
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
     channel_id: str = Field(foreign_key="channel.id", index=True)
+    client_id: Optional[str] = Field(default=None, index=True)
     sender_username: str = Field(index=True)
     direction: str
     body: str
@@ -230,7 +245,38 @@ class ChannelMessage(SQLModel, table=True):
     iteration: int
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
+    edited_at: Optional[datetime] = None
+    deleted_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class Reaction(SQLModel, table=True):
+    """An emoji reaction posted by some user on a message.
+
+    Reactions key on the *cross-device* `client_message_id` (matching
+    `Message.client_id` for 1:1 reactions or `ChannelMessage.client_id`
+    for channel reactions). The same row appears on every device that
+    received the reaction envelope; uniqueness on
+    `(client_message_id, reactor_username, emoji)` keeps duplicates
+    out of the UI when the same reaction lands via multiple paths
+    (peer fan-out + sibling self-sync).
+    """
+
+    __table_args__ = (
+        UniqueConstraint(
+            "client_message_id",
+            "reactor_username",
+            "emoji",
+            name="uq_reaction_message_user_emoji",
+        ),
+    )
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    target_kind: str  # "1to1" | "channel"
+    client_message_id: str = Field(index=True)
+    reactor_username: str = Field(index=True)
+    emoji: str
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class Attachment(SQLModel, table=True):

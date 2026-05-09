@@ -199,6 +199,54 @@ def _migrate_message_search() -> None:
         )
 
 
+def _migrate_message_edit_delete() -> None:
+    """Add `client_id`, `edited_at`, `deleted_at` to `message`/`channelmessage`.
+
+    These columns back the v0.6.0 edit/delete/reaction wire format:
+      - `client_id` is a sender-issued UUID used as the cross-device
+        handle (the local `id` differs per device).
+      - `edited_at` and `deleted_at` are non-null when the message has
+        been mutated; the FTS5 trigger on update covers edits, and
+        the UI renders soft-deletes as a "Mensaje eliminado" placeholder.
+    """
+    additions = {
+        "message": [
+            ("client_id", "TEXT"),
+            ("edited_at", "TIMESTAMP"),
+            ("deleted_at", "TIMESTAMP"),
+        ],
+        "channelmessage": [
+            ("client_id", "TEXT"),
+            ("edited_at", "TIMESTAMP"),
+            ("deleted_at", "TIMESTAMP"),
+        ],
+    }
+    with engine.begin() as conn:
+        for table, columns in additions.items():
+            try:
+                rows = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            except Exception:
+                continue
+            if not rows:
+                continue
+            existing = {row[1] for row in rows}
+            for column, ddl in columns:
+                if column in existing:
+                    continue
+                conn.execute(
+                    text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                )
+        # Helpful index for the cross-device handle lookups that edit /
+        # delete / reaction dispatchers use on every receive.
+        for table in ("message", "channelmessage"):
+            conn.execute(
+                text(
+                    f"CREATE INDEX IF NOT EXISTS ix_{table}_client_id "
+                    f"ON {table}(client_id)"
+                )
+            )
+
+
 def init_app_db() -> None:
     init_db()
     _migrate_session_initiated_by_us()
@@ -206,3 +254,4 @@ def init_app_db() -> None:
     _migrate_identity_device_id()
     _migrate_contact_device_id()
     _migrate_message_search()
+    _migrate_message_edit_delete()

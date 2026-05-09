@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import uuid as _uuid
 from datetime import datetime, timezone
 from typing import Any, Optional, Tuple
 
@@ -55,6 +56,7 @@ from app.models import (
     Message,
     PeerChannelKey,
     PreKey,
+    Reaction,
     Session as SessionRow,
     SignedPreKey,
     Workspace,
@@ -88,6 +90,11 @@ KIND_USER_MESSAGE = "user_message"
 KIND_SKDM = "skdm"
 KIND_CHANNEL_MESSAGE = "channel_message"
 KIND_SELF_SYNC_MESSAGE = "self_sync_message"
+KIND_EDIT_USER_MESSAGE = "edit_user_message"
+KIND_DELETE_USER_MESSAGE = "delete_user_message"
+KIND_EDIT_CHANNEL_MESSAGE = "edit_channel_message"
+KIND_DELETE_CHANNEL_MESSAGE = "delete_channel_message"
+KIND_REACTION = "reaction"
 
 
 class SendMessageRequest(BaseModel):
@@ -102,15 +109,24 @@ class AttachmentSummary(BaseModel):
     size: int
 
 
+class ReactionSummary(BaseModel):
+    emoji: str
+    reactor_username: str
+
+
 class MessagePublic(BaseModel):
     id: str
+    client_id: Optional[str] = None
     direction: str
     body: str
     status: str
     created_at: datetime
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
+    edited_at: Optional[datetime] = None
+    deleted_at: Optional[datetime] = None
     attachments: list[AttachmentSummary] = []
+    reactions: list[ReactionSummary] = []
 
 
 class PullSummary(BaseModel):
@@ -240,24 +256,49 @@ def _associated_data(*, initiator_pub: bytes, responder_pub: bytes) -> bytes:
     return initiator_pub + responder_pub
 
 
+def _reactions_for(
+    db: DbSession, *, target_kind: str, client_message_id: Optional[str]
+) -> list[ReactionSummary]:
+    if not client_message_id:
+        return []
+    rows = db.exec(
+        select(Reaction)
+        .where(Reaction.target_kind == target_kind)
+        .where(Reaction.client_message_id == client_message_id)
+        .order_by(Reaction.created_at.asc())
+    ).all()
+    return [
+        ReactionSummary(emoji=r.emoji, reactor_username=r.reactor_username)
+        for r in rows
+    ]
+
+
 def _to_message_public(msg: Message, db: DbSession) -> MessagePublic:
     rows = db.exec(
         select(Attachment).where(Attachment.message_id == msg.id)
     ).all()
     return MessagePublic(
         id=msg.id,
+        client_id=msg.client_id,
         direction=msg.direction,
-        body=msg.body,
+        body="" if msg.deleted_at else msg.body,
         status=msg.status,
         created_at=msg.created_at,
         sent_at=msg.sent_at,
         received_at=msg.received_at,
-        attachments=[
+        edited_at=msg.edited_at,
+        deleted_at=msg.deleted_at,
+        attachments=[]
+        if msg.deleted_at
+        else [
             AttachmentSummary(
                 id=a.id, filename=a.filename, mime=a.mime, size=a.size
             )
             for a in rows
         ],
+        reactions=_reactions_for(
+            db, target_kind="1to1", client_message_id=msg.client_id
+        ),
     )
 
 
@@ -714,8 +755,12 @@ def _dispatch_decrypted_payload(
             body = decoded.get("body")
             if not isinstance(body, str):
                 return "user_message_missing_body"
+            client_id = decoded.get("client_id") if isinstance(
+                decoded.get("client_id"), str
+            ) else None
             message = Message(
                 contact_id=contact.id,
+                client_id=client_id,
                 direction="incoming",
                 body=body,
                 status="received",
@@ -740,6 +785,18 @@ def _dispatch_decrypted_payload(
             return _process_self_sync_message(
                 db, identity, contact, decoded, received_at
             )
+        if kind == KIND_EDIT_USER_MESSAGE:
+            return _process_edit_user_message(db, identity, contact, decoded)
+        if kind == KIND_DELETE_USER_MESSAGE:
+            return _process_delete_user_message(db, identity, contact, decoded)
+        if kind == KIND_EDIT_CHANNEL_MESSAGE:
+            return _process_edit_channel_message(db, identity, contact, decoded)
+        if kind == KIND_DELETE_CHANNEL_MESSAGE:
+            return _process_delete_channel_message(
+                db, identity, contact, decoded
+            )
+        if kind == KIND_REACTION:
+            return _process_reaction(db, identity, contact, decoded)
         return f"unknown_envelope_kind:{kind}"
 
     # Legacy plain text — accept as a user message.
@@ -889,6 +946,7 @@ def _process_channel_message(
 
     body_text = plaintext.decode("utf-8", errors="replace")
     attachments_payload: Optional[list[Any]] = None
+    inner_client_id: Optional[str] = None
     try:
         decoded_inner = json.loads(body_text)
     except json.JSONDecodeError:
@@ -896,6 +954,8 @@ def _process_channel_message(
     if isinstance(decoded_inner, dict) and "body" in decoded_inner:
         body_text = decoded_inner.get("body") or ""
         attachments_payload = decoded_inner.get("attachments")
+        if isinstance(decoded_inner.get("client_id"), str):
+            inner_client_id = decoded_inner["client_id"]
 
     # Multi-device self-sync: when the channel ciphertext came from one
     # of our own siblings (its 1:1 envelope was signed by `me`), the
@@ -907,6 +967,7 @@ def _process_channel_message(
 
     channel_message = ChannelMessage(
         channel_id=channel_id,
+        client_id=inner_client_id,
         sender_username=contact.username,
         direction=direction,
         body=body_text,
@@ -968,8 +1029,14 @@ def _process_self_sync_message(
         # normally.
         return f"self_sync_unknown_peer:{to_username}"
 
+    client_id = (
+        payload["client_id"]
+        if isinstance(payload.get("client_id"), str)
+        else None
+    )
     message = Message(
         contact_id=target.id,
+        client_id=client_id,
         direction="outgoing",
         body=body,
         status="sent",
@@ -983,6 +1050,200 @@ def _process_self_sync_message(
         channel_message_id=None,
         payload_attachments=payload.get("attachments"),
     )
+    return ""
+
+
+# ── Receive-side handlers for edit / delete / reaction envelopes ────────────
+
+
+def _process_edit_user_message(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    """Apply an `edit_user_message` envelope to the matching local row.
+
+    Authorization: only the original author can edit. The envelope
+    arrived through `contact`'s 1:1 session (peer or sibling), so the
+    receiver finds rows whose `Message.contact.username == contact.username`
+    AND `direction='incoming'` (peer edits) OR rows whose
+    `direction='outgoing'` AND `contact.username == identity.username`
+    (own sibling syncs an edit). Anything else is silently ignored.
+    """
+    client_id = payload.get("client_id")
+    new_body = payload.get("body")
+    if not isinstance(client_id, str) or not isinstance(new_body, str):
+        return "edit_missing_fields"
+
+    rows = db.exec(
+        select(Message)
+        .join(Contact, Contact.id == Message.contact_id)
+        .where(Message.client_id == client_id)
+        .where(Contact.username == contact.username)
+    ).all()
+    if not rows:
+        return f"edit_unknown_message:{client_id}"
+
+    expected_direction = (
+        "outgoing" if contact.username == identity.username else "incoming"
+    )
+    updated_any = False
+    for row in rows:
+        if row.direction != expected_direction:
+            continue
+        if row.deleted_at is not None:
+            continue
+        row.body = new_body
+        row.edited_at = _utcnow()
+        db.add(row)
+        updated_any = True
+    if not updated_any:
+        return f"edit_not_authorized:{client_id}"
+    return ""
+
+
+def _process_delete_user_message(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    client_id = payload.get("client_id")
+    if not isinstance(client_id, str):
+        return "delete_missing_fields"
+
+    rows = db.exec(
+        select(Message)
+        .join(Contact, Contact.id == Message.contact_id)
+        .where(Message.client_id == client_id)
+        .where(Contact.username == contact.username)
+    ).all()
+    if not rows:
+        return f"delete_unknown_message:{client_id}"
+
+    expected_direction = (
+        "outgoing" if contact.username == identity.username else "incoming"
+    )
+    updated_any = False
+    for row in rows:
+        if row.direction != expected_direction:
+            continue
+        if row.deleted_at is not None:
+            continue
+        row.body = ""
+        row.deleted_at = _utcnow()
+        db.add(row)
+        # Drop attachments tied to this message — sender did the same.
+        for att in db.exec(
+            select(Attachment).where(Attachment.message_id == row.id)
+        ).all():
+            db.delete(att)
+        updated_any = True
+    if not updated_any:
+        return f"delete_not_authorized:{client_id}"
+    return ""
+
+
+def _process_edit_channel_message(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    client_id = payload.get("client_id")
+    new_body = payload.get("body")
+    if not isinstance(client_id, str) or not isinstance(new_body, str):
+        return "edit_channel_missing_fields"
+
+    rows = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.client_id == client_id)
+        .where(ChannelMessage.sender_username == contact.username)
+    ).all()
+    if not rows:
+        return f"edit_channel_unknown_message:{client_id}"
+
+    for row in rows:
+        if row.deleted_at is not None:
+            continue
+        row.body = new_body
+        row.edited_at = _utcnow()
+        db.add(row)
+    return ""
+
+
+def _process_delete_channel_message(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    client_id = payload.get("client_id")
+    if not isinstance(client_id, str):
+        return "delete_channel_missing_fields"
+
+    rows = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.client_id == client_id)
+        .where(ChannelMessage.sender_username == contact.username)
+    ).all()
+    if not rows:
+        return f"delete_channel_unknown_message:{client_id}"
+
+    for row in rows:
+        if row.deleted_at is not None:
+            continue
+        row.body = ""
+        row.deleted_at = _utcnow()
+        db.add(row)
+        for att in db.exec(
+            select(Attachment).where(Attachment.channel_message_id == row.id)
+        ).all():
+            db.delete(att)
+    return ""
+
+
+def _process_reaction(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    target_kind = payload.get("target_kind")
+    client_message_id = payload.get("client_message_id")
+    emoji = payload.get("emoji")
+    action = payload.get("action")
+    if (
+        target_kind not in ("1to1", "channel")
+        or not isinstance(client_message_id, str)
+        or not isinstance(emoji, str)
+        or action not in ("add", "remove")
+    ):
+        return "reaction_missing_fields"
+
+    # The reactor is the asserting sender of the 1:1 envelope; for
+    # peer-sent reactions that is the peer's username; for sibling
+    # self-syncs of our own reactions that is our own username (so the
+    # receiver re-applies our reaction locally).
+    reactor_username = contact.username
+
+    if action == "add":
+        _upsert_reaction(
+            db,
+            target_kind=target_kind,
+            client_message_id=client_message_id,
+            reactor_username=reactor_username,
+            emoji=emoji,
+        )
+    else:
+        _remove_reaction(
+            db,
+            target_kind=target_kind,
+            client_message_id=client_message_id,
+            reactor_username=reactor_username,
+            emoji=emoji,
+        )
     return ""
 
 
@@ -1056,10 +1317,15 @@ async def send_message(
 
     attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
 
+    # Cross-device handle: every receiving device anchors the same
+    # logical message on the same `client_id`, so future edit / delete /
+    # reaction envelopes can target it on every machine.
+    client_id = _uuid.uuid4().hex
     envelope_attachments = _envelope_attachments(attachments)
     wrapped = json.dumps(
         {
             "kind": KIND_USER_MESSAGE,
+            "client_id": client_id,
             "body": payload.body,
             "attachments": envelope_attachments,
         }
@@ -1084,6 +1350,7 @@ async def send_message(
         self_sync_payload = json.dumps(
             {
                 "kind": KIND_SELF_SYNC_MESSAGE,
+                "client_id": client_id,
                 "to_username": username,
                 "body": payload.body,
                 "attachments": envelope_attachments,
@@ -1107,6 +1374,7 @@ async def send_message(
     now = _utcnow()
     message = Message(
         contact_id=primary.id,
+        client_id=client_id,
         direction="outgoing",
         body=payload.body,
         status="sent",
@@ -1123,6 +1391,303 @@ async def send_message(
     db.refresh(message)
     publish_messages_changed(scope="1to1", contact_username=username)
     return _to_message_public(message, db)
+
+
+# ── Edit / delete / reaction send-side ──────────────────────────────────────
+
+
+class EditMessageRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=8192)
+
+
+class ReactionRequest(BaseModel):
+    emoji: str = Field(min_length=1, max_length=32)
+
+
+async def _fan_out_to_peer_and_siblings(
+    db: DbSession,
+    identity: Identity,
+    peer_username: str,
+    payload_obj: dict[str, Any],
+) -> None:
+    """Encrypt + push `payload_obj` (already a dict) to every peer device
+    and every own sibling device. Used by edit / delete / reaction.
+
+    Failures contacting siblings are logged and swallowed — the primary
+    fan-out (to the actual peer the conversation is with) still applies
+    its existing HTTP-error mapping to the caller.
+    """
+    peers = _peer_contacts_or_404(db, peer_username)
+    payload_bytes = json.dumps(payload_obj).encode("utf-8")
+
+    for peer in peers:
+        await send_one_to_one_payload(db, identity, peer, payload_bytes)
+
+    siblings = _ensure_own_sibling_contacts(db, identity)
+    for sibling in siblings:
+        try:
+            await send_one_to_one_payload(db, identity, sibling, payload_bytes)
+        except HTTPException as error:
+            log.info(
+                "self-sync mutate to own device %s failed: %s",
+                sibling.device_id,
+                getattr(error, "detail", error),
+            )
+
+
+def _own_outgoing_message_or_403(
+    db: DbSession, contact_username: str, client_id: str
+) -> Message:
+    """Look up a message we authored that is currently editable.
+
+    The route guards apply:
+      - the row must exist locally with the given `client_id`;
+      - it must be `direction='outgoing'` (we don't edit incoming);
+      - it must not already be soft-deleted.
+    """
+    contacts = _peer_contacts_or_404(db, contact_username)
+    contact_ids = [c.id for c in contacts]
+    row = db.exec(
+        select(Message)
+        .where(Message.contact_id.in_(contact_ids))  # type: ignore[union-attr]
+        .where(Message.client_id == client_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+    if row.direction != "outgoing":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cannot_mutate_other_users_messages",
+        )
+    if row.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="message_already_deleted",
+        )
+    return row
+
+
+@router.patch(
+    "/{username}/messages/{client_id}",
+    response_model=MessagePublic,
+)
+async def edit_message(
+    username: str,
+    client_id: str,
+    payload: EditMessageRequest,
+    db: DbSession = Depends(get_session),
+) -> MessagePublic:
+    identity = _require_identity(db)
+    row = _own_outgoing_message_or_403(db, username, client_id)
+
+    new_body = payload.body
+    await _fan_out_to_peer_and_siblings(
+        db,
+        identity,
+        username,
+        {
+            "kind": KIND_EDIT_USER_MESSAGE,
+            "client_id": client_id,
+            "body": new_body,
+        },
+    )
+
+    row.body = new_body
+    row.edited_at = _utcnow()
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="1to1", contact_username=username)
+    return _to_message_public(row, db)
+
+
+@router.delete(
+    "/{username}/messages/{client_id}",
+    response_model=MessagePublic,
+)
+async def delete_message(
+    username: str,
+    client_id: str,
+    db: DbSession = Depends(get_session),
+) -> MessagePublic:
+    identity = _require_identity(db)
+    row = _own_outgoing_message_or_403(db, username, client_id)
+
+    await _fan_out_to_peer_and_siblings(
+        db,
+        identity,
+        username,
+        {
+            "kind": KIND_DELETE_USER_MESSAGE,
+            "client_id": client_id,
+        },
+    )
+
+    row.deleted_at = _utcnow()
+    row.body = ""
+    db.add(row)
+    # Drop attachments tied to this message — the recipient does the
+    # same on receive, so the local view stays consistent.
+    db.exec(
+        select(Attachment).where(Attachment.message_id == row.id)
+    ).all()
+    for att in db.exec(
+        select(Attachment).where(Attachment.message_id == row.id)
+    ).all():
+        db.delete(att)
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="1to1", contact_username=username)
+    return _to_message_public(row, db)
+
+
+@router.post(
+    "/{username}/messages/{client_id}/reactions",
+    response_model=MessagePublic,
+)
+async def add_reaction(
+    username: str,
+    client_id: str,
+    payload: ReactionRequest,
+    db: DbSession = Depends(get_session),
+) -> MessagePublic:
+    identity = _require_identity(db)
+    contacts = _peer_contacts_or_404(db, username)
+    contact_ids = [c.id for c in contacts]
+    row = db.exec(
+        select(Message)
+        .where(Message.contact_id.in_(contact_ids))  # type: ignore[union-attr]
+        .where(Message.client_id == client_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+
+    await _fan_out_to_peer_and_siblings(
+        db,
+        identity,
+        username,
+        {
+            "kind": KIND_REACTION,
+            "target_kind": "1to1",
+            "client_message_id": client_id,
+            "emoji": payload.emoji,
+            "action": "add",
+        },
+    )
+
+    _upsert_reaction(
+        db,
+        target_kind="1to1",
+        client_message_id=client_id,
+        reactor_username=identity.username,
+        emoji=payload.emoji,
+    )
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="1to1", contact_username=username)
+    return _to_message_public(row, db)
+
+
+@router.delete(
+    "/{username}/messages/{client_id}/reactions/{emoji}",
+    response_model=MessagePublic,
+)
+async def remove_reaction(
+    username: str,
+    client_id: str,
+    emoji: str,
+    db: DbSession = Depends(get_session),
+) -> MessagePublic:
+    identity = _require_identity(db)
+    contacts = _peer_contacts_or_404(db, username)
+    contact_ids = [c.id for c in contacts]
+    row = db.exec(
+        select(Message)
+        .where(Message.contact_id.in_(contact_ids))  # type: ignore[union-attr]
+        .where(Message.client_id == client_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+
+    await _fan_out_to_peer_and_siblings(
+        db,
+        identity,
+        username,
+        {
+            "kind": KIND_REACTION,
+            "target_kind": "1to1",
+            "client_message_id": client_id,
+            "emoji": emoji,
+            "action": "remove",
+        },
+    )
+
+    _remove_reaction(
+        db,
+        target_kind="1to1",
+        client_message_id=client_id,
+        reactor_username=identity.username,
+        emoji=emoji,
+    )
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="1to1", contact_username=username)
+    return _to_message_public(row, db)
+
+
+def _upsert_reaction(
+    db: DbSession,
+    *,
+    target_kind: str,
+    client_message_id: str,
+    reactor_username: str,
+    emoji: str,
+) -> None:
+    existing = db.exec(
+        select(Reaction)
+        .where(Reaction.target_kind == target_kind)
+        .where(Reaction.client_message_id == client_message_id)
+        .where(Reaction.reactor_username == reactor_username)
+        .where(Reaction.emoji == emoji)
+    ).first()
+    if existing is not None:
+        return
+    db.add(
+        Reaction(
+            target_kind=target_kind,
+            client_message_id=client_message_id,
+            reactor_username=reactor_username,
+            emoji=emoji,
+        )
+    )
+
+
+def _remove_reaction(
+    db: DbSession,
+    *,
+    target_kind: str,
+    client_message_id: str,
+    reactor_username: str,
+    emoji: str,
+) -> None:
+    row = db.exec(
+        select(Reaction)
+        .where(Reaction.target_kind == target_kind)
+        .where(Reaction.client_message_id == client_message_id)
+        .where(Reaction.reactor_username == reactor_username)
+        .where(Reaction.emoji == emoji)
+    ).first()
+    if row is not None:
+        db.delete(row)
 
 
 async def drain_pending_envelopes(

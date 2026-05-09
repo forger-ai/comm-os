@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid as _uuid
 from datetime import datetime
 from typing import Optional
 
@@ -77,6 +78,7 @@ class SendChannelMessageRequest(BaseModel):
 
 class ChannelMessagePublic(BaseModel):
     id: str
+    client_id: Optional[str] = None
     channel_id: str
     sender_username: str
     direction: str
@@ -84,8 +86,14 @@ class ChannelMessagePublic(BaseModel):
     iteration: int
     sent_at: Optional[datetime] = None
     received_at: Optional[datetime] = None
+    edited_at: Optional[datetime] = None
+    deleted_at: Optional[datetime] = None
     created_at: datetime
     attachments: list[AttachmentSummary] = []
+    reactions: list["ReactionSummaryRef"] = []
+
+
+from app.routers.conversations import ReactionSummary as ReactionSummaryRef  # noqa: E402
 
 
 class ChannelSendSummary(BaseModel):
@@ -135,22 +143,33 @@ def _to_public(message: ChannelMessage, db: DbSession) -> ChannelMessagePublic:
             Attachment.channel_message_id == message.id
         )
     ).all()
+    from app.routers.conversations import _reactions_for
+
+    is_deleted = message.deleted_at is not None
     return ChannelMessagePublic(
         id=message.id,
+        client_id=message.client_id,
         channel_id=message.channel_id,
         sender_username=message.sender_username,
         direction=message.direction,
-        body=message.body,
+        body="" if is_deleted else message.body,
         iteration=message.iteration,
         sent_at=message.sent_at,
         received_at=message.received_at,
+        edited_at=message.edited_at,
+        deleted_at=message.deleted_at,
         created_at=message.created_at,
-        attachments=[
+        attachments=[]
+        if is_deleted
+        else [
             AttachmentSummary(
                 id=a.id, filename=a.filename, mime=a.mime, size=a.size
             )
             for a in rows
         ],
+        reactions=_reactions_for(
+            db, target_kind="channel", client_message_id=message.client_id
+        ),
     )
 
 
@@ -243,11 +262,17 @@ async def send_channel_message(
 
     attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
 
+    # Cross-device handle: every receiving device anchors the same
+    # logical channel message on the same `client_id`, so future edit /
+    # delete / reaction envelopes can target it on every machine.
+    client_id = _uuid.uuid4().hex
+
     # Encrypt a JSON wrapper so attachment metadata stays under the
     # group cipher (the relay only sees the outer ciphertext).
     inner = json.dumps(
         {
             "body": payload.body,
+            "client_id": client_id,
             "attachments": _envelope_attachments(attachments),
         }
     ).encode("utf-8")
@@ -373,6 +398,7 @@ async def send_channel_message(
 
     message = ChannelMessage(
         channel_id=channel.id,
+        client_id=client_id,
         sender_username=identity.username,
         direction="outgoing",
         body=payload.body,
@@ -399,3 +425,288 @@ async def send_channel_message(
         skdm_sent_to=skdm_sent_to,
         skipped=skipped,
     )
+
+
+# ── Edit / delete / reaction (channel) ──────────────────────────────────────
+
+
+class EditChannelMessageRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=8192)
+
+
+class ChannelReactionRequest(BaseModel):
+    emoji: str = Field(min_length=1, max_length=32)
+
+
+def _own_outgoing_channel_message_or_403(
+    db: DbSession, channel_id: str, client_id: str
+) -> ChannelMessage:
+    row = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.channel_id == channel_id)
+        .where(ChannelMessage.client_id == client_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+    if row.direction != "outgoing":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="cannot_mutate_other_users_messages",
+        )
+    if row.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="message_already_deleted",
+        )
+    return row
+
+
+async def _fan_out_channel_mutate(
+    db: DbSession,
+    identity: Identity,
+    channel: Channel,
+    payload_obj: dict,
+) -> None:
+    """Send a small mutate envelope (edit/delete/reaction) to every
+    channel-member device + every own sibling. Reuses the per-device
+    sessions that the original send established.
+    """
+    from app.routers.conversations import (
+        _ensure_own_sibling_contacts,
+        send_one_to_one_payload,
+    )
+
+    payload_bytes = json.dumps(payload_obj).encode("utf-8")
+    members = db.exec(
+        select(ChannelMember).where(ChannelMember.channel_id == channel.id)
+    ).all()
+    peers = [m.username for m in members if m.username != identity.username]
+    for peer_username in peers:
+        peer_contacts = db.exec(
+            select(Contact)
+            .where(Contact.username == peer_username)
+            .order_by(Contact.device_id.asc())  # type: ignore[union-attr]
+        ).all()
+        for contact in peer_contacts:
+            try:
+                await send_one_to_one_payload(
+                    db, identity, contact, payload_bytes
+                )
+            except HTTPException as error:
+                log.info(
+                    "channel mutate to %s (device %s) failed: %s",
+                    peer_username,
+                    contact.device_id,
+                    getattr(error, "detail", error),
+                )
+
+    siblings = _ensure_own_sibling_contacts(db, identity)
+    for sibling in siblings:
+        try:
+            await send_one_to_one_payload(
+                db, identity, sibling, payload_bytes
+            )
+        except HTTPException as error:
+            log.info(
+                "channel mutate self-sync to own device %s failed: %s",
+                sibling.device_id,
+                getattr(error, "detail", error),
+            )
+
+
+@router.patch(
+    "/channels/{channel_id}/messages/{client_id}",
+    response_model=ChannelMessagePublic,
+)
+async def edit_channel_message(
+    channel_id: str,
+    client_id: str,
+    payload: EditChannelMessageRequest,
+    db: DbSession = Depends(get_session),
+) -> ChannelMessagePublic:
+    from app.routers.conversations import (
+        KIND_EDIT_CHANNEL_MESSAGE,
+        publish_messages_changed,
+    )
+
+    identity = _require_identity(db)
+    channel = _require_channel(db, channel_id)
+    _require_membership(db, channel, identity.username)
+    row = _own_outgoing_channel_message_or_403(db, channel_id, client_id)
+
+    new_body = payload.body
+    await _fan_out_channel_mutate(
+        db,
+        identity,
+        channel,
+        {
+            "kind": KIND_EDIT_CHANNEL_MESSAGE,
+            "client_id": client_id,
+            "body": new_body,
+        },
+    )
+
+    row.body = new_body
+    row.edited_at = _utcnow()
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="channel", channel_id=channel_id)
+    return _to_public(row, db)
+
+
+@router.delete(
+    "/channels/{channel_id}/messages/{client_id}",
+    response_model=ChannelMessagePublic,
+)
+async def delete_channel_message(
+    channel_id: str,
+    client_id: str,
+    db: DbSession = Depends(get_session),
+) -> ChannelMessagePublic:
+    from app.routers.conversations import (
+        KIND_DELETE_CHANNEL_MESSAGE,
+        publish_messages_changed,
+    )
+
+    identity = _require_identity(db)
+    channel = _require_channel(db, channel_id)
+    _require_membership(db, channel, identity.username)
+    row = _own_outgoing_channel_message_or_403(db, channel_id, client_id)
+
+    await _fan_out_channel_mutate(
+        db,
+        identity,
+        channel,
+        {
+            "kind": KIND_DELETE_CHANNEL_MESSAGE,
+            "client_id": client_id,
+        },
+    )
+
+    row.body = ""
+    row.deleted_at = _utcnow()
+    db.add(row)
+    for att in db.exec(
+        select(Attachment).where(Attachment.channel_message_id == row.id)
+    ).all():
+        db.delete(att)
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="channel", channel_id=channel_id)
+    return _to_public(row, db)
+
+
+@router.post(
+    "/channels/{channel_id}/messages/{client_id}/reactions",
+    response_model=ChannelMessagePublic,
+)
+async def add_channel_reaction(
+    channel_id: str,
+    client_id: str,
+    payload: ChannelReactionRequest,
+    db: DbSession = Depends(get_session),
+) -> ChannelMessagePublic:
+    from app.routers.conversations import (
+        KIND_REACTION,
+        _upsert_reaction,
+        publish_messages_changed,
+    )
+
+    identity = _require_identity(db)
+    channel = _require_channel(db, channel_id)
+    _require_membership(db, channel, identity.username)
+    row = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.channel_id == channel_id)
+        .where(ChannelMessage.client_id == client_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+
+    await _fan_out_channel_mutate(
+        db,
+        identity,
+        channel,
+        {
+            "kind": KIND_REACTION,
+            "target_kind": "channel",
+            "client_message_id": client_id,
+            "emoji": payload.emoji,
+            "action": "add",
+        },
+    )
+
+    _upsert_reaction(
+        db,
+        target_kind="channel",
+        client_message_id=client_id,
+        reactor_username=identity.username,
+        emoji=payload.emoji,
+    )
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="channel", channel_id=channel_id)
+    return _to_public(row, db)
+
+
+@router.delete(
+    "/channels/{channel_id}/messages/{client_id}/reactions/{emoji}",
+    response_model=ChannelMessagePublic,
+)
+async def remove_channel_reaction(
+    channel_id: str,
+    client_id: str,
+    emoji: str,
+    db: DbSession = Depends(get_session),
+) -> ChannelMessagePublic:
+    from app.routers.conversations import (
+        KIND_REACTION,
+        _remove_reaction,
+        publish_messages_changed,
+    )
+
+    identity = _require_identity(db)
+    channel = _require_channel(db, channel_id)
+    _require_membership(db, channel, identity.username)
+    row = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.channel_id == channel_id)
+        .where(ChannelMessage.client_id == client_id)
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="message_not_found",
+        )
+
+    await _fan_out_channel_mutate(
+        db,
+        identity,
+        channel,
+        {
+            "kind": KIND_REACTION,
+            "target_kind": "channel",
+            "client_message_id": client_id,
+            "emoji": emoji,
+            "action": "remove",
+        },
+    )
+
+    _remove_reaction(
+        db,
+        target_kind="channel",
+        client_message_id=client_id,
+        reactor_username=identity.username,
+        emoji=emoji,
+    )
+    db.commit()
+    db.refresh(row)
+    publish_messages_changed(scope="channel", channel_id=channel_id)
+    return _to_public(row, db)

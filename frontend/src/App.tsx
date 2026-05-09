@@ -140,6 +140,7 @@ export default function App() {
               (openContact ? (
                 <ConversationView
                   contact={openContact}
+                  ownUsername={identity.username}
                   onBack={() => setOpenContact(null)}
                 />
               ) : (

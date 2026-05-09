@@ -1,8 +1,22 @@
 {
   "name": "comm-os",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.6.0",
+      "summary": "Edit, delete, and emoji reactions on 1:1 and channel messages.",
+      "changes": [
+        "Cross-device handle: every send now mints a UUID `client_id` that travels in the encrypted envelope (and on the self-sync envelope to siblings). `Message.client_id` and `ChannelMessage.client_id` columns plus indexes are added via an idempotent migration; existing rows have NULL and become read-only for the new actions.",
+        "1:1 endpoints: `PATCH /api/conversations/{u}/messages/{client_id}` (edit body), `DELETE` (soft-delete, clears body and attachments), `POST .../reactions` and `DELETE .../reactions/{emoji}` (add/remove). Authorization gates restrict edit/delete to the original author.",
+        "Channel endpoints mirror those under `/api/channels/{id}/messages/{client_id}/...` with the same semantics. Fan-out helper sends the small mutate envelope to every channel-member device + every own sibling, so all machines see the same state.",
+        "Wire format: 5 new envelope kinds — `edit_user_message`, `delete_user_message`, `edit_channel_message`, `delete_channel_message`, `reaction` (with `target_kind: \"1to1\"|\"channel\"` and `action: \"add\"|\"remove\"`). Dispatcher applies them to the matching local row by `client_id`, keyed by sender authorization.",
+        "MessagePublic / ChannelMessagePublic responses now include `client_id`, `edited_at`, `deleted_at`, and `reactions: [{emoji, reactor_username}]`. Soft-deleted messages return body=\"\" and an empty attachment list.",
+        "New `Reaction` table keyed `(client_message_id, reactor_username, emoji)` UNIQUE; `target_kind` distinguishes 1:1 from channel. Idempotent on add (same reaction posted twice via fan-out paths is a no-op).",
+        "Frontend: a shared `MessageBubble` component (used by both 1:1 and channel views) renders a hover-revealed action row (paperclip-react + more menu), an inline edit textfield with save/cancel, a 6-emoji quick picker popover, reaction chips grouped by emoji with reactor tooltip + click-to-toggle, italic \"Mensaje eliminado\" placeholder for soft-deletes, and an \"editado\" suffix in the timestamp line.",
+        "11 new pytest cases (170 total green): edit round-trip with `edited_at`, edit unknown message → 404, soft delete, double-delete → 409, reaction add (with `reactor_username` in response), reaction idempotency, reaction remove, channel send persists `client_id`, channel edit + delete + reactions round-trip. Frontend builds clean (150.5 KB gzipped)."
+      ]
+    },
     {
       "version": "0.5.1",
       "summary": "Closes the push loop: backend → frontend SSE so the UI re-renders the moment a message lands.",

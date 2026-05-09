@@ -1,8 +1,10 @@
 import type { AttachmentSummary } from "./attachments";
-import { get, post } from "./client";
+import { del, get, patch, post } from "./client";
+import type { ReactionSummary } from "./conversations";
 
 export type ChannelMessagePublic = {
   id: string;
+  client_id: string | null;
   channel_id: string;
   sender_username: string;
   direction: "outgoing" | "incoming";
@@ -10,8 +12,11 @@ export type ChannelMessagePublic = {
   iteration: number;
   sent_at: string | null;
   received_at: string | null;
+  edited_at: string | null;
+  deleted_at: string | null;
   created_at: string;
   attachments: AttachmentSummary[];
+  reactions: ReactionSummary[];
 };
 
 export type ChannelSendSummary = {
@@ -39,5 +44,50 @@ export const sendChannelMessage = (
   post<ChannelSendSummary>(
     `/api/channels/${encodeURIComponent(channelId)}/messages`,
     { body, attachment_ids: attachmentIds },
+    signal,
+  );
+
+export const editChannelMessage = (
+  channelId: string,
+  clientId: string,
+  body: string,
+  signal?: AbortSignal,
+) =>
+  patch<ChannelMessagePublic>(
+    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(clientId)}`,
+    { body },
+    signal,
+  );
+
+export const deleteChannelMessage = (
+  channelId: string,
+  clientId: string,
+  signal?: AbortSignal,
+) =>
+  del<ChannelMessagePublic>(
+    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(clientId)}`,
+    signal,
+  );
+
+export const addChannelReaction = (
+  channelId: string,
+  clientId: string,
+  emoji: string,
+  signal?: AbortSignal,
+) =>
+  post<ChannelMessagePublic>(
+    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(clientId)}/reactions`,
+    { emoji },
+    signal,
+  );
+
+export const removeChannelReaction = (
+  channelId: string,
+  clientId: string,
+  emoji: string,
+  signal?: AbortSignal,
+) =>
+  del<ChannelMessagePublic>(
+    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(clientId)}/reactions/${encodeURIComponent(emoji)}`,
     signal,
   );

@@ -19,11 +19,16 @@ import { ApiError } from "../api/client";
 import { ContactPublic } from "../api/contacts";
 import {
   MessagePublic,
+  addReaction,
+  deleteMessage,
+  editMessage,
   fetchMessages,
   pullMessages,
+  removeReaction,
   sendMessage,
 } from "../api/conversations";
 import { useRealtimeRefresh } from "../api/realtime";
+import { MessageBubble } from "./MessageBubble";
 import {
   AttachmentComposer,
   FileDropZone,
@@ -41,9 +46,11 @@ const nextTempId = () => `pa-${Date.now()}-${++_tempIdCounter}`;
 
 export function ConversationView({
   contact,
+  ownUsername,
   onBack,
 }: {
   contact: ContactPublic;
+  ownUsername: string;
   onBack: () => void;
 }) {
   const [messages, setMessages] = useState<MessagePublic[] | null>(null);
@@ -270,55 +277,58 @@ export function ConversationView({
                 {messages.map((m) => {
                   const own = m.direction === "outgoing";
                   const hasBody = m.body && m.body.length > 0;
+                  const canMutate = own && Boolean(m.client_id);
                   return (
-                    <Box
+                    <MessageBubble
                       key={m.id}
-                      sx={{
-                        alignSelf: own ? "flex-end" : "flex-start",
-                        maxWidth: "75%",
+                      body={m.body}
+                      ownBubble={own}
+                      ownUsername={ownUsername}
+                      createdAtMs={new Date(m.created_at).getTime()}
+                      editedAtMs={m.edited_at ? new Date(m.edited_at).getTime() : null}
+                      deletedAtMs={m.deleted_at ? new Date(m.deleted_at).getTime() : null}
+                      reactions={m.reactions}
+                      canMutate={canMutate}
+                      onEdit={
+                        canMutate && m.client_id
+                          ? async (newBody) => {
+                              await editMessage(contact.username, m.client_id!, newBody);
+                              await refresh();
+                            }
+                          : undefined
+                      }
+                      onDelete={
+                        canMutate && m.client_id
+                          ? async () => {
+                              await deleteMessage(contact.username, m.client_id!);
+                              await refresh();
+                            }
+                          : undefined
+                      }
+                      onAddReaction={async (emoji) => {
+                        if (!m.client_id) return;
+                        await addReaction(contact.username, m.client_id, emoji);
+                        await refresh();
+                      }}
+                      onRemoveReaction={async (emoji) => {
+                        if (!m.client_id) return;
+                        await removeReaction(contact.username, m.client_id, emoji);
+                        await refresh();
                       }}
                     >
-                      <Box
-                        sx={{
-                          px: 1.5,
-                          py: 1,
-                          borderRadius: 2,
-                          backgroundColor: own
-                            ? "primary.main"
-                            : "action.hover",
-                          color: own
-                            ? "primary.contrastText"
-                            : "text.primary",
-                        }}
-                      >
-                        {hasBody && (
-                          <Typography
-                            variant="body2"
-                            sx={{ whiteSpace: "pre-wrap" }}
-                          >
-                            {m.body}
-                          </Typography>
-                        )}
-                        <MessageAttachmentChips
-                          attachments={m.attachments ?? []}
-                          ownBubble={own}
-                        />
-                      </Box>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{
-                          display: "block",
-                          textAlign: own ? "right" : "left",
-                          mt: 0.25,
-                        }}
-                      >
-                        {new Date(m.created_at).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </Typography>
-                    </Box>
+                      {hasBody && (
+                        <Typography
+                          variant="body2"
+                          sx={{ whiteSpace: "pre-wrap" }}
+                        >
+                          {m.body}
+                        </Typography>
+                      )}
+                      <MessageAttachmentChips
+                        attachments={m.attachments ?? []}
+                        ownBubble={own}
+                      />
+                    </MessageBubble>
                   );
                 })}
               </Stack>
