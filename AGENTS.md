@@ -16,7 +16,7 @@ The agent must always distinguish between:
 - id: `comm-os`
 - visible name: `CommOs`
 - type: end-to-end encrypted messaging app for pyme teams
-- status: Fase 1 complete + Fase 2 complete + Fase 3 complete + Multi-device Fases A–D complete (v0.4.3). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device sync is feature-complete on the backend: `/api/identity/link` registers a sibling device using the same recovery phrase, 1:1 sends fan out to peer devices and to the user's own siblings, and channel sends propagate SKDM + ciphertext to every peer device and every sibling so a freshly-linked machine sees the same channel history. The remaining piece is the frontend onboarding flow for `/api/identity/link`.
+- status: Fase 1 complete + Fase 2 complete + Fase 3 complete + Multi-device complete end-to-end (v0.4.4). 1:1 and channel conversations work end-to-end with sender-key rotation on member removal. Local full-text search across 1:1 and channel history is backed by a SQLite FTS5 index. Encrypted file attachments are wired into both 1:1 and channel envelopes, with a paperclip + drag-and-drop compose, inline image previews, and download UI on the frontend. Multi-device sync is reachable through the UI: a `Vincular este equipo` onboarding mode pastes the recovery phrase from the primary device and registers as a sibling; the identity card shows which device this install is. 1:1 and channel sends both fan out to peer devices and to the user's own siblings, so a freshly-linked machine sees the same outgoing history.
 
 ## Functional Goal
 
@@ -41,7 +41,7 @@ This is a multi-phase project. The agent must not claim a feature that is not ye
 
 ## Real Functional Scope
 
-### What It Does Today (v0.4.3)
+### What It Does Today (v0.4.4)
 
 - Installs as a Forger app and starts its FastAPI backend and Vite frontend locally.
 - Responds to `GET /api/health`.

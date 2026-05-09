@@ -21,6 +21,7 @@ def test_me_returns_initialized_false_before_init(client):
         "initialized": False,
         "username": None,
         "display_name": None,
+        "device_id": None,
         "identity_public_key": None,
         "signing_public_key": None,
         "registration_id": None,

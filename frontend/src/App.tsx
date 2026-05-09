@@ -43,6 +43,7 @@ import {
   fetchIdentity,
   fetchRecoveryPhrase,
   initIdentity,
+  linkDevice,
   publishToRelay,
   refillPreKeys,
   restoreIdentity,
@@ -176,7 +177,7 @@ export default function App() {
   );
 }
 
-type SetupMode = "create" | "restore";
+type SetupMode = "create" | "restore" | "link";
 
 function IdentitySetup({
   onCreated,
@@ -187,6 +188,7 @@ function IdentitySetup({
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [phrase, setPhrase] = useState("");
+  const [deviceId, setDeviceId] = useState<string>("2");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -195,10 +197,17 @@ function IdentitySetup({
     displayName.trim().length > 0 && displayName.length <= 64;
   const phraseWordCount = phrase.trim().split(/\s+/).filter(Boolean).length;
   const phraseValid = phraseWordCount === 24;
+  const deviceIdNum = Number.parseInt(deviceId, 10);
+  const deviceIdValid =
+    Number.isFinite(deviceIdNum) && deviceIdNum >= 2 && deviceIdNum <= 255;
 
   const baseValid = usernameValid && displayNameValid && !submitting;
   const canSubmit =
-    mode === "create" ? baseValid : baseValid && phraseValid;
+    mode === "create"
+      ? baseValid
+      : mode === "restore"
+        ? baseValid && phraseValid
+        : baseValid && phraseValid && deviceIdValid;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -206,23 +215,34 @@ function IdentitySetup({
     setSubmitting(true);
     setError(null);
     try {
-      const next =
-        mode === "create"
-          ? await initIdentity({
-              username,
-              display_name: displayName.trim(),
-            })
-          : await restoreIdentity({
-              username,
-              display_name: displayName.trim(),
-              recovery_phrase: phrase.trim(),
-            });
+      let next: IdentityState;
+      if (mode === "create") {
+        next = await initIdentity({
+          username,
+          display_name: displayName.trim(),
+        });
+      } else if (mode === "restore") {
+        next = await restoreIdentity({
+          username,
+          display_name: displayName.trim(),
+          recovery_phrase: phrase.trim(),
+        });
+      } else {
+        next = await linkDevice({
+          username,
+          display_name: displayName.trim(),
+          recovery_phrase: phrase.trim(),
+          device_id: deviceIdNum,
+        });
+      }
       onCreated(next);
     } catch (err) {
       const fallback =
         mode === "create"
           ? "No pudimos crear la identidad."
-          : "No pudimos restaurar la identidad.";
+          : mode === "restore"
+            ? "No pudimos restaurar la identidad."
+            : "No pudimos vincular este equipo.";
       setError(
         err instanceof ApiError
           ? `${fallback.replace(".", "")}: ${err.message}`
@@ -232,6 +252,13 @@ function IdentitySetup({
       setSubmitting(false);
     }
   };
+
+  const helpText =
+    mode === "create"
+      ? "Esta identidad se queda en tu equipo. Despues podes guardar tu frase de recuperacion para volver a entrar desde otra maquina."
+      : mode === "restore"
+        ? "Pega tu frase de 24 palabras para recuperar tu identidad. Mensajes y contactos previos no se restauran."
+        : "Vincula este equipo a una identidad ya existente. Mantenes el otro equipo activo y empezas a ver lo que mandas y recibis en ambos. Los mensajes anteriores no se sincronizan automaticamente.";
 
   return (
     <Card variant="outlined" sx={{ width: "100%" }}>
@@ -249,12 +276,11 @@ function IdentitySetup({
           >
             <ToggleButton value="create">Crear nueva</ToggleButton>
             <ToggleButton value="restore">Restaurar con frase</ToggleButton>
+            <ToggleButton value="link">Vincular este equipo</ToggleButton>
           </ToggleButtonGroup>
 
           <Typography variant="body2" color="text.secondary">
-            {mode === "create"
-              ? "Esta identidad se queda en tu equipo. Despues podes guardar tu frase de recuperacion para volver a entrar desde otra maquina."
-              : "Pega tu frase de 24 palabras para recuperar tu identidad. Mensajes y contactos previos no se restauran."}
+            {helpText}
           </Typography>
 
           <TextField
@@ -265,7 +291,9 @@ function IdentitySetup({
             helperText={
               username.length > 0 && !usernameValid
                 ? "3 a 32 caracteres. Solo minusculas, numeros y guion bajo."
-                : "Asi te encuentran tus contactos."
+                : mode === "link"
+                  ? "Tu nombre de usuario ya existente."
+                  : "Asi te encuentran tus contactos."
             }
             autoFocus
             fullWidth
@@ -279,12 +307,14 @@ function IdentitySetup({
             helperText={
               displayName.length > 64
                 ? "Maximo 64 caracteres."
-                : "Como apareces en las conversaciones."
+                : mode === "link"
+                  ? "Como queres llamar a este equipo (ej. 'Laptop')."
+                  : "Como apareces en las conversaciones."
             }
             fullWidth
           />
 
-          {mode === "restore" && (
+          {(mode === "restore" || mode === "link") && (
             <TextField
               label="Frase de recuperacion (24 palabras)"
               value={phrase}
@@ -303,6 +333,22 @@ function IdentitySetup({
             />
           )}
 
+          {mode === "link" && (
+            <TextField
+              label="ID de este equipo"
+              value={deviceId}
+              onChange={(e) => setDeviceId(e.target.value.replace(/[^\d]/g, ""))}
+              error={deviceId.length > 0 && !deviceIdValid}
+              helperText={
+                !deviceIdValid && deviceId.length > 0
+                  ? "Numero entre 2 y 255. El equipo principal es el 1."
+                  : "Numero entre 2 y 255 distinto al de tus otros equipos. Por defecto 2 (segundo equipo)."
+              }
+              fullWidth
+              inputProps={{ inputMode: "numeric", pattern: "[0-9]*" }}
+            />
+          )}
+
           {error && <Alert severity="error">{error}</Alert>}
 
           <Button
@@ -313,7 +359,11 @@ function IdentitySetup({
               submitting ? <CircularProgress size={16} color="inherit" /> : null
             }
           >
-            {mode === "create" ? "Crear identidad" : "Restaurar identidad"}
+            {mode === "create"
+              ? "Crear identidad"
+              : mode === "restore"
+                ? "Restaurar identidad"
+                : "Vincular equipo"}
           </Button>
         </Stack>
       </CardContent>
@@ -378,9 +428,17 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
             <Typography variant="overline" color="text.secondary">
               Tu identidad local
             </Typography>
-            <Typography variant="h5" fontWeight={600}>
-              @{identity.username}
-            </Typography>
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+              <Typography variant="h5" fontWeight={600}>
+                @{identity.username}
+              </Typography>
+              <Chip
+                label={`Equipo ${identity.device_id}`}
+                size="small"
+                variant="outlined"
+                color={identity.device_id === 1 ? "primary" : "default"}
+              />
+            </Stack>
             <Typography variant="body2" color="text.secondary">
               {identity.display_name}
             </Typography>

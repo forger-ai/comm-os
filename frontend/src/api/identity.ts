@@ -6,6 +6,7 @@ export type IdentityState =
       initialized: true;
       username: string;
       display_name: string;
+      device_id: number;
       identity_public_key: string;
       signing_public_key: string;
       registration_id: number;
@@ -40,6 +41,23 @@ export const restoreIdentity = (
   },
   signal?: AbortSignal,
 ) => post<IdentityState>("/api/identity/restore", payload, signal);
+
+/**
+ * Register THIS install as an additional device (device_id >= 2) of an
+ * existing identity, using the recovery phrase from the primary device.
+ * The relay enforces that all devices under the same username share the
+ * same Ed25519 signing key (which is derived from the seed), so the
+ * registration only succeeds if the phrase matches the primary device.
+ */
+export const linkDevice = (
+  payload: {
+    username: string;
+    display_name: string;
+    recovery_phrase: string;
+    device_id: number;
+  },
+  signal?: AbortSignal,
+) => post<IdentityState>("/api/identity/link", payload, signal);
 
 export type RefillPreKeysResult = {
   generated: number;

@@ -1,8 +1,19 @@
 {
   "name": "comm-os",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.4.4",
+      "summary": "Frontend onboarding for device linking — multi-device sync now reachable through the UI.",
+      "changes": [
+        "Onboarding screen gains a third mode `Vincular este equipo`. Pasting the recovery phrase from the primary device + picking a `device_id` (default 2, 2–255) calls the backend `/api/identity/link` endpoint and registers this install as a sibling. Help text explains that previous messages do not back-sync automatically.",
+        "Identity card now shows an `Equipo N` chip next to the username so the user can tell at a glance which device this install is, with a primary-color highlight for `device_id=1`.",
+        "Backend `IdentityState` (`/api/identity/me`, `/init`, `/restore`, `/link`) now exposes `device_id` so the frontend can surface it without a second round-trip.",
+        "Frontend builds clean (147.8 KB gzipped). Backend pytest 153 cases stay green; the empty-identity-state shape test was updated to include the new `device_id: null` field.",
+        "End-to-end: a user can now (a) install on machine #1 → create identity → save phrase → publish bundle → message peers; (b) install on machine #2 → paste phrase → link as device 2 → publish bundle → join the relay; (c) message bob from machine #1 and see the same outgoing message appear on machine #2 (and vice versa); (d) every channel send propagates SKDM + ciphertext to both machines so the channel history stays consistent."
+      ]
+    },
     {
       "version": "0.4.3",
       "summary": "Multi-device Fase D — channel SKDM + ciphertext fan-out to own siblings.",

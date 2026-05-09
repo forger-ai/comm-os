@@ -47,6 +47,7 @@ class IdentityState(BaseModel):
     initialized: bool
     username: Optional[str] = None
     display_name: Optional[str] = None
+    device_id: Optional[int] = None
     identity_public_key: Optional[str] = None
     signing_public_key: Optional[str] = None
     registration_id: Optional[int] = None
@@ -84,6 +85,7 @@ def _identity_to_state(identity: Identity) -> IdentityState:
         initialized=True,
         username=identity.username,
         display_name=identity.display_name,
+        device_id=identity.device_id,
         identity_public_key=identity.identity_public_key.hex(),
         signing_public_key=identity.signing_public_key.hex(),
         registration_id=identity.registration_id,
