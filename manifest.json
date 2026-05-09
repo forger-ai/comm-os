@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.2.1",
+      "summary": "Adds the Sender Keys group-crypto primitive (internal).",
+      "changes": [
+        "Adds app.crypto.sender_keys with SenderKeyState, ReceiverState, SenderKeyDistribution, and GroupCiphertext.",
+        "Implements per-sender chain ratcheting (HMAC-SHA256 derive + advance), AES-256-GCM message encryption with random nonces, and Ed25519 signatures over distribution_id || iteration_be64 || ciphertext.",
+        "Supports forward skips up to 256 iterations and a 100-key cache for out-of-order delivery within a window.",
+        "Exposes serialize / from_dict helpers so sender and receiver state can be persisted in SQLite.",
+        "Backed by 15 new pytest cases (94 total green in <4s) covering round-trip, in-order chains, out-of-order within window, tampered ciphertext / signature / AD, distribution_id mismatch, distinct senders, runaway forward skips, eviction of old skipped keys, and dict round-trip for every state.",
+        "Documented in ADR 0002. Group messaging endpoints and SKDM delivery via the existing 1:1 Double Ratchet are the next commits."
+      ]
+    },
     {
       "version": "0.2.0",
       "summary": "Starts Fase 2 with workspaces and channels (data model + CRUD).",

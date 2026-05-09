@@ -121,7 +121,7 @@ These are internal tools. Do not present them as user-facing steps unless the us
 
 ### Backend Modules
 
-- `app.crypto` — owns key material and protocol math. Submodules: `identity` (master seed + derived long-term keys), `prekeys` (signed pre-key + one-time pre-keys), `recovery` (24-word BIP39 phrase ↔ seed), `x3dh` (key agreement on top of pynacl), `session` (Double Ratchet wrapper around python-doubleratchet, exported as `Ratchet`).
+- `app.crypto` — owns key material and protocol math. Submodules: `identity` (master seed + derived long-term keys), `prekeys` (signed pre-key + one-time pre-keys), `recovery` (24-word BIP39 phrase ↔ seed), `x3dh` (key agreement on top of pynacl), `session` (Double Ratchet wrapper around python-doubleratchet, exported as `Ratchet`), `sender_keys` (group symmetric ratchet for channels, signed by Ed25519 per ADR 0002).
 - `app.models` — SQLModel tables for identity, pre-keys, contacts, sessions, and messages.
 - `app.database_ext` — registers tables and runs idempotent local migrations.
 - `app.relay_client` — synchronous httpx client for the `comm-os-relay` server. Reads `RELAY_URL` from the environment. Surfaces `publish_bundle`, `fetch_bundle`, `post_message`, `pull_pending` plus typed errors. Mutating calls are signed with the local Ed25519 identity key (`RelayCredentials`) using the four `X-CommOs-*` headers; the server enforces username binding, replay protection, and 5-minute clock skew.

@@ -11,7 +11,7 @@ from app.routers.workspaces import router as workspaces_router
 
 app = FastAPI(
     title="CommOs API",
-    version="0.2.0",
+    version="0.2.1",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
