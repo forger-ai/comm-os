@@ -1,0 +1,316 @@
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  CircularProgress,
+  IconButton,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import RefreshIcon from "@mui/icons-material/Refresh";
+
+import { ApiError } from "../api/client";
+import {
+  ChannelMessagePublic,
+  ChannelSendSummary,
+  fetchChannelMessages,
+  sendChannelMessage,
+} from "../api/channelMessages";
+import { pullMessages } from "../api/conversations";
+import { ChannelPublic } from "../api/workspaces";
+
+const POLL_INTERVAL_MS = 4000;
+
+export function ChannelConversationView({
+  channel,
+  workspaceName,
+  ownUsername,
+  onBack,
+}: {
+  channel: ChannelPublic;
+  workspaceName: string;
+  ownUsername: string;
+  onBack: () => void;
+}) {
+  const [messages, setMessages] = useState<ChannelMessagePublic[] | null>(null);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [pullStatus, setPullStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [lastSendSummary, setLastSendSummary] =
+    useState<ChannelSendSummary | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const refresh = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const list = await fetchChannelMessages(channel.id, signal);
+        setMessages(list);
+      } catch (err) {
+        if ((err as Error).name === "AbortError") return;
+        setError(
+          err instanceof ApiError
+            ? `No pudimos cargar el canal: ${err.message}`
+            : "No pudimos cargar el canal.",
+        );
+      }
+    },
+    [channel.id],
+  );
+
+  const pullAndRefresh = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const summary = await pullMessages(signal);
+        if (summary.decrypted > 0 || summary.skipped > 0) {
+          const note =
+            summary.skipped > 0
+              ? `${summary.decrypted} nuevos · ${summary.skipped} ignorados`
+              : `${summary.decrypted} nuevos`;
+          setPullStatus(note);
+        } else {
+          setPullStatus(null);
+        }
+      } catch (err) {
+        if ((err as Error).name === "AbortError") return;
+        setPullStatus(
+          err instanceof ApiError
+            ? `Error al sincronizar: ${err.message}`
+            : "Error al sincronizar.",
+        );
+      }
+      await refresh(signal);
+    },
+    [refresh],
+  );
+
+  useEffect(() => {
+    const ac = new AbortController();
+    void pullAndRefresh(ac.signal);
+    const handle = window.setInterval(() => {
+      void pullAndRefresh();
+    }, POLL_INTERVAL_MS);
+    return () => {
+      ac.abort();
+      window.clearInterval(handle);
+    };
+  }, [pullAndRefresh]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages?.length]);
+
+  const handleSend = async (event: FormEvent) => {
+    event.preventDefault();
+    const body = draft.trim();
+    if (body.length === 0 || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const summary = await sendChannelMessage(channel.id, body);
+      setLastSendSummary(summary);
+      setDraft("");
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? `No pudimos enviar el mensaje: ${err.message}`
+          : "No pudimos enviar el mensaje.",
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Card variant="outlined" sx={{ width: "100%" }}>
+      <CardContent>
+        <Stack spacing={2}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <IconButton
+              size="small"
+              onClick={onBack}
+              aria-label="Volver al espacio"
+            >
+              <ArrowBackIcon fontSize="small" />
+            </IconButton>
+            <Box sx={{ flex: 1 }}>
+              <Typography variant="h6">#{channel.name}</Typography>
+              <Typography variant="body2" color="text.secondary">
+                {workspaceName}
+              </Typography>
+            </Box>
+            <IconButton
+              size="small"
+              onClick={() => void pullAndRefresh()}
+              aria-label="Refrescar"
+            >
+              <RefreshIcon fontSize="small" />
+            </IconButton>
+          </Stack>
+
+          {pullStatus && (
+            <Typography variant="caption" color="text.secondary">
+              {pullStatus}
+            </Typography>
+          )}
+          {lastSendSummary && (
+            <Stack direction="row" spacing={1} flexWrap="wrap">
+              {lastSendSummary.delivered_to.length > 0 && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color="success"
+                  label={`Enviado a ${lastSendSummary.delivered_to.length}`}
+                />
+              )}
+              {lastSendSummary.skdm_sent_to.length > 0 && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`SKDM nueva a ${lastSendSummary.skdm_sent_to.length}`}
+                />
+              )}
+              {lastSendSummary.skipped.length > 0 && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  label={`Omitidos: ${lastSendSummary.skipped.length}`}
+                />
+              )}
+            </Stack>
+          )}
+          {error && <Alert severity="error">{error}</Alert>}
+
+          <Box
+            ref={scrollRef}
+            sx={{
+              height: 360,
+              overflowY: "auto",
+              border: 1,
+              borderColor: "divider",
+              borderRadius: 1,
+              p: 2,
+              backgroundColor: "background.default",
+            }}
+          >
+            {messages === null ? (
+              <Box
+                display="flex"
+                justifyContent="center"
+                alignItems="center"
+                height="100%"
+              >
+                <CircularProgress size={20} />
+              </Box>
+            ) : messages.length === 0 ? (
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                textAlign="center"
+                sx={{ mt: 4 }}
+              >
+                Aun no hay mensajes en #{channel.name}.
+              </Typography>
+            ) : (
+              <Stack spacing={1}>
+                {messages.map((m) => {
+                  const own = m.sender_username === ownUsername;
+                  return (
+                    <Box
+                      key={m.id}
+                      sx={{
+                        alignSelf: own ? "flex-end" : "flex-start",
+                        maxWidth: "75%",
+                      }}
+                    >
+                      {!own && (
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ display: "block", ml: 1 }}
+                        >
+                          @{m.sender_username}
+                        </Typography>
+                      )}
+                      <Box
+                        sx={{
+                          px: 1.5,
+                          py: 1,
+                          borderRadius: 2,
+                          backgroundColor: own
+                            ? "primary.main"
+                            : "action.hover",
+                          color: own
+                            ? "primary.contrastText"
+                            : "text.primary",
+                        }}
+                      >
+                        <Typography
+                          variant="body2"
+                          sx={{ whiteSpace: "pre-wrap" }}
+                        >
+                          {m.body}
+                        </Typography>
+                      </Box>
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{
+                          display: "block",
+                          textAlign: own ? "right" : "left",
+                          mt: 0.25,
+                        }}
+                      >
+                        {new Date(m.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </Typography>
+                    </Box>
+                  );
+                })}
+              </Stack>
+            )}
+          </Box>
+
+          <Stack
+            direction="row"
+            spacing={1}
+            component="form"
+            onSubmit={handleSend}
+          >
+            <TextField
+              placeholder={`Escribe en #${channel.name}`}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              fullWidth
+              size="small"
+              disabled={sending}
+              inputProps={{ maxLength: 8192 }}
+            />
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={sending || draft.trim().length === 0}
+              startIcon={
+                sending ? <CircularProgress size={16} color="inherit" /> : null
+              }
+            >
+              Enviar
+            </Button>
+          </Stack>
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}

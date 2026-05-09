@@ -20,6 +20,8 @@ import {
   ListItemSecondaryAction,
   ListItemText,
   Stack,
+  Tab,
+  Tabs,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
@@ -45,16 +47,27 @@ import {
   refillPreKeys,
   restoreIdentity,
 } from "./api/identity";
+import { ChannelConversationView } from "./components/ChannelConversationView";
 import { ConversationView } from "./components/ConversationView";
+import { WorkspaceDetail } from "./components/WorkspaceDetail";
+import { WorkspacesPanel } from "./components/WorkspacesPanel";
+import { ChannelPublic, WorkspacePublic } from "./api/workspaces";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,32}$/;
 
 type InitializedIdentity = Extract<IdentityState, { initialized: true }>;
 
+type Tab = "contacts" | "workspaces";
+
 export default function App() {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("contacts");
   const [openContact, setOpenContact] = useState<ContactPublic | null>(null);
+  const [openWorkspace, setOpenWorkspace] = useState<WorkspacePublic | null>(
+    null,
+  );
+  const [openChannel, setOpenChannel] = useState<ChannelPublic | null>(null);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -106,17 +119,52 @@ export default function App() {
         {identity?.initialized === true && (
           <Stack spacing={3} sx={{ width: "100%" }}>
             <IdentityCard identity={identity} />
-            {openContact ? (
-              <ConversationView
-                contact={openContact}
-                onBack={() => setOpenContact(null)}
-              />
-            ) : (
-              <ContactsPanel
-                ownUsername={identity.username}
-                onOpenChat={setOpenContact}
-              />
-            )}
+            <Tabs
+              value={tab}
+              onChange={(_, value: Tab) => {
+                setTab(value);
+                setOpenContact(null);
+                setOpenWorkspace(null);
+                setOpenChannel(null);
+              }}
+              variant="fullWidth"
+            >
+              <Tab value="contacts" label="Contactos" />
+              <Tab value="workspaces" label="Espacios" />
+            </Tabs>
+
+            {tab === "contacts" &&
+              (openContact ? (
+                <ConversationView
+                  contact={openContact}
+                  onBack={() => setOpenContact(null)}
+                />
+              ) : (
+                <ContactsPanel
+                  ownUsername={identity.username}
+                  onOpenChat={setOpenContact}
+                />
+              ))}
+
+            {tab === "workspaces" &&
+              (openChannel && openWorkspace ? (
+                <ChannelConversationView
+                  channel={openChannel}
+                  workspaceName={openWorkspace.name}
+                  ownUsername={identity.username}
+                  onBack={() => setOpenChannel(null)}
+                />
+              ) : openWorkspace ? (
+                <WorkspaceDetail
+                  workspace={openWorkspace}
+                  ownUsername={identity.username}
+                  onBack={() => setOpenWorkspace(null)}
+                  onOpenChannel={setOpenChannel}
+                  onWorkspaceDeleted={() => setOpenWorkspace(null)}
+                />
+              ) : (
+                <WorkspacesPanel onOpenWorkspace={setOpenWorkspace} />
+              ))}
           </Stack>
         )}
       </Stack>

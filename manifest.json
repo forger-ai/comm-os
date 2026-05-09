@@ -1,8 +1,18 @@
 {
   "name": "comm-os",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.2.3",
+      "summary": "Frontend UI for workspaces, channels, and group conversations.",
+      "changes": [
+        "Adds a tabbed onboarded view: Contactos vs Espacios.",
+        "Espacios shows the workspace list with a create-workspace form, drills down into a workspace detail (channels list, members list, owner-only add and delete actions), and into a channel conversation view.",
+        "Channel conversation view renders chat bubbles per sender with @username labels for incoming messages, polls /api/conversations/pull every 4 seconds, and shows the per-send delivery summary (delivered_to, skdm_sent_to, skipped) as small chips.",
+        "Creating a channel auto-adds every existing workspace member to it as a best-effort convenience."
+      ]
+    },
     {
       "version": "0.2.2",
       "summary": "Wires Sender Keys end-to-end: channel messages with SKDM fan-out and group decryption on pull.",
