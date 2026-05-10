@@ -1,8 +1,21 @@
 {
   "name": "comm-os",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.6.4",
+      "summary": "Auto history sync between own devices via seed-encrypted relay blob + offer envelope.",
+      "changes": [
+        "New endpoint `POST /api/backup/sync-to-siblings` builds the same encrypted backup the export endpoint produces, uploads it as an opaque blob to the relay's existing blob store, and sends a `history_sync_offer` 1:1 envelope to every other device of the local user. The relay sees only ciphertext; the blob is keyed on a 128-bit random id which travels inside the encrypted offer.",
+        "New envelope kind `KIND_HISTORY_SYNC_OFFER` carrying `{blob_id, size}`. The receive dispatcher (`_process_history_sync_offer`) gates on `contact.username == identity.username` (only our own siblings can offer), checks a new `HistorySyncImport` dedup table, downloads the blob via the existing signed `relay.download_blob`, decrypts with the shared BIP39 seed, and merges via the same idempotent path that powers the manual import flow.",
+        "Idempotency: `HistorySyncImport(blob_id)` is a UNIQUE table. A duplicate offer (same id, e.g. via repeated WS push or manual re-sync) short-circuits before the relay round-trip.",
+        "Crypto re-use: both devices share the BIP39 seed under Design B multi-device, so the receiver opens the backup with its own derived key — no separate key exchange. This piggybacks on v0.6.3's encrypted-backup container.",
+        "Frontend: new `Sincronizar a mis otros equipos` button in the identity card's Respaldo local section. Reports `siblings_notified` on success or surfaces relay errors when applicable.",
+        "Backend: refactor of `routers/backup.py` extracts `build_encrypted_archive(db, identity)` and `apply_encrypted_archive(db, encrypted, seed)` so the manual export, manual import, sync send, and sync receive all share the same payload + dedup semantics.",
+        "Tests: 6 new pytest cases (205 total green) covering: sync without siblings still uploads + reports 0 notified, sync with one sibling sends one offer to (alice_t, 2), 409 without identity, the full receive path (build backup → wipe db → inject offer envelope → pull → verify the bob contact + message reappear and a HistorySyncImport row exists), offers from non-siblings rejected with `history_sync_from_non_self` and no blob fetch attempted, and dedup short-circuits before download. Frontend builds clean (153.0 KB gzipped)."
+      ]
+    },
     {
       "version": "0.6.3",
       "summary": "Encrypted local backup / restore (seed-locked .commos-backup files).",

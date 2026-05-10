@@ -11,7 +11,16 @@
  * phrase)` returns a per-table count of how many rows were inserted.
  */
 
-import { API_BASE_URL, ApiError } from "./client";
+import { API_BASE_URL, ApiError, post } from "./client";
+
+export type SyncToSiblingsResult = {
+  blob_id: string;
+  size: number;
+  siblings_notified: number;
+};
+
+export const syncToSiblings = (signal?: AbortSignal) =>
+  post<SyncToSiblingsResult>("/api/backup/sync-to-siblings", null, signal);
 
 export type ImportSummary = {
   contacts_added: number;

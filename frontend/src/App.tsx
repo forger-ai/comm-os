@@ -32,7 +32,13 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
 
 import { ApiError } from "./api/client";
-import { ImportSummary, exportBackup, importBackup } from "./api/backup";
+import {
+  ImportSummary,
+  SyncToSiblingsResult,
+  exportBackup,
+  importBackup,
+  syncToSiblings,
+} from "./api/backup";
 import {
   ContactPublic,
   addContact,
@@ -575,6 +581,11 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
 
 function BackupSection() {
   const [exporting, setExporting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState<SyncToSiblingsResult | null>(
+    null,
+  );
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(
@@ -597,6 +608,24 @@ function BackupSection() {
       );
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleSyncToSiblings = async () => {
+    setSyncing(true);
+    setSyncError(null);
+    setSyncResult(null);
+    try {
+      const result = await syncToSiblings();
+      setSyncResult(result);
+    } catch (err) {
+      setSyncError(
+        err instanceof ApiError
+          ? `No pudimos sincronizar: ${err.message}`
+          : "No pudimos sincronizar.",
+      );
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -654,7 +683,29 @@ function BackupSection() {
         >
           Importar respaldo
         </Button>
+        <Button
+          variant="outlined"
+          onClick={() => void handleSyncToSiblings()}
+          disabled={syncing}
+          startIcon={
+            syncing ? <CircularProgress size={16} color="inherit" /> : null
+          }
+        >
+          Sincronizar a mis otros equipos
+        </Button>
       </Stack>
+      {syncResult && (
+        <Alert severity="success" sx={{ mt: 1 }}>
+          {syncResult.siblings_notified > 0
+            ? `Respaldo enviado a ${syncResult.siblings_notified} de tus otros equipos.`
+            : "No hay otros equipos vinculados todavia. El respaldo se subio al relay y queda disponible cuando vincules el siguiente equipo."}
+        </Alert>
+      )}
+      {syncError && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {syncError}
+        </Alert>
+      )}
       {importSummary && (
         <Alert severity="success" sx={{ mt: 1 }}>
           Importado: {importSummary.contacts_added} contactos,{" "}

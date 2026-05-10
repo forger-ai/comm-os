@@ -90,6 +90,23 @@ class Contact(SQLModel, table=True):
     added_at: datetime = Field(default_factory=utcnow)
 
 
+class HistorySyncImport(SQLModel, table=True):
+    """Dedup record for history-sync offers we've already consumed.
+
+    Source devices upload an encrypted backup blob to the relay and
+    send us its `blob_id` via a `history_sync_offer` envelope. The
+    same blob may arrive over multiple envelope paths (peer fan-out
+    quirks during reconnects, manual re-sync), so we record every
+    `blob_id` we've successfully imported and ignore repeats.
+    """
+
+    id: str = Field(default_factory=new_uuid, primary_key=True)
+    blob_id: str = Field(index=True, unique=True)
+    source_username: str
+    source_device_id: int
+    imported_at: datetime = Field(default_factory=utcnow)
+
+
 class ContactVerification(SQLModel, table=True):
     """Out-of-band identity verification for a peer username.
 

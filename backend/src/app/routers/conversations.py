@@ -95,6 +95,7 @@ KIND_DELETE_USER_MESSAGE = "delete_user_message"
 KIND_EDIT_CHANNEL_MESSAGE = "edit_channel_message"
 KIND_DELETE_CHANNEL_MESSAGE = "delete_channel_message"
 KIND_REACTION = "reaction"
+KIND_HISTORY_SYNC_OFFER = "history_sync_offer"
 
 
 class SendMessageRequest(BaseModel):
@@ -905,6 +906,8 @@ def _dispatch_decrypted_payload(
             )
         if kind == KIND_REACTION:
             return _process_reaction(db, identity, contact, decoded)
+        if kind == KIND_HISTORY_SYNC_OFFER:
+            return _process_history_sync_offer(db, identity, contact, decoded)
         return f"unknown_envelope_kind:{kind}"
 
     # Legacy plain text — accept as a user message.
@@ -1363,6 +1366,84 @@ def _process_reaction(
             reactor_username=reactor_username,
             emoji=emoji,
         )
+    return ""
+
+
+def _process_history_sync_offer(
+    db: DbSession,
+    identity: Identity,
+    contact: Contact,
+    payload: dict[str, Any],
+) -> str:
+    """Pull + decrypt + merge an encrypted backup offered by a sibling.
+
+    Authorization: only an envelope coming through our *own* sibling's
+    1:1 session is honored — the relay's cross-device signing-key gate
+    plus the established Double Ratchet session collectively prove the
+    sender holds the same seed we do, which is also the key required
+    to decrypt the offered blob.
+    """
+    if contact.username != identity.username:
+        return f"history_sync_from_non_self:{contact.username}"
+
+    blob_id = payload.get("blob_id")
+    if not isinstance(blob_id, str):
+        return "history_sync_missing_blob_id"
+
+    from app.models import HistorySyncImport
+
+    already = db.exec(
+        select(HistorySyncImport).where(
+            HistorySyncImport.blob_id == blob_id
+        )
+    ).first()
+    if already is not None:
+        return ""
+
+    if not identity.seed:
+        return "history_sync_no_seed"
+
+    from app.relay_client import (
+        RelayBundleNotFound,
+        RelayError,
+        RelayUnauthorized,
+        RelayUnavailable,
+        download_blob as relay_download_blob,
+    )
+
+    try:
+        encrypted = relay_download_blob(blob_id, _credentials(identity))
+    except (
+        RelayBundleNotFound,
+        RelayUnauthorized,
+        RelayUnavailable,
+        RelayError,
+    ) as error:
+        log.info("history_sync blob fetch failed for %s: %s", blob_id, error)
+        return f"history_sync_blob_fetch_failed:{type(error).__name__}"
+
+    from app.routers.backup import apply_encrypted_archive
+
+    try:
+        apply_encrypted_archive(db, encrypted, identity.seed)
+    except HTTPException as error:
+        log.info(
+            "history_sync apply failed for %s: %s",
+            blob_id,
+            getattr(error, "detail", error),
+        )
+        return f"history_sync_apply_failed:{getattr(error, 'detail', 'error')}"
+    except Exception as error:  # noqa: BLE001 — defensive
+        log.warning("history_sync unexpected failure: %s", error)
+        return f"history_sync_unexpected:{type(error).__name__}"
+
+    db.add(
+        HistorySyncImport(
+            blob_id=blob_id,
+            source_username=contact.username,
+            source_device_id=contact.device_id,
+        )
+    )
     return ""
 
 

@@ -274,6 +274,39 @@ def _collect_payload(db: Session, identity: Identity) -> tuple[bytes, list[str]]
     return buf.getvalue(), inlined_attachment_ids
 
 
+def build_encrypted_archive(db: Session, identity: Identity) -> bytes:
+    """Produce the seed-encrypted backup container for `identity`.
+
+    Shared between the manual export endpoint and the history-sync
+    flow (`POST /api/backup/sync-to-siblings`).
+    """
+    if not identity.seed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="identity_predates_recovery_phrase",
+        )
+    archive, _ = _collect_payload(db, identity)
+    return encrypt_backup(archive, identity.seed)
+
+
+def apply_encrypted_archive(
+    db: Session, encrypted: bytes, seed: bytes
+) -> ImportSummary:
+    """Decrypt + merge an encrypted archive into the local DB.
+
+    Mirrors `POST /api/backup/import` but takes the seed and blob
+    bytes directly. Used by the history-sync receive path.
+    """
+    try:
+        archive = decrypt_backup(encrypted, seed)
+    except BackupCorrupt as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"backup_invalid:{error}",
+        ) from error
+    return _import_payload(db, archive)
+
+
 @router.post("/export")
 def export_backup(db: Session = Depends(get_session)) -> Response:
     """Return the encrypted backup binary for download."""
@@ -283,14 +316,8 @@ def export_backup(db: Session = Depends(get_session)) -> Response:
             status_code=status.HTTP_409_CONFLICT,
             detail="identity_not_initialized",
         )
-    if not identity.seed:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="identity_predates_recovery_phrase",
-        )
 
-    archive, _ = _collect_payload(db, identity)
-    encrypted = encrypt_backup(archive, identity.seed)
+    encrypted = build_encrypted_archive(db, identity)
 
     filename = (
         f"comm-os-backup-{identity.username}-"
@@ -659,6 +686,105 @@ def _read_json(zf: zipfile.ZipFile, name: str) -> Iterable[dict[str, Any]]:
     if name not in zf.namelist():
         return []
     return json.loads(zf.read(name))
+
+
+# ── History sync to own siblings ───────────────────────────────────────────
+
+
+class SyncToSiblingsResult(BaseModel):
+    blob_id: str
+    size: int
+    siblings_notified: int
+
+
+@router.post("/sync-to-siblings", response_model=SyncToSiblingsResult)
+async def sync_to_siblings(db: Session = Depends(get_session)) -> SyncToSiblingsResult:
+    """Build an encrypted backup, upload it to the relay, and offer it
+    via 1:1 envelopes to every other device of the local user.
+
+    The receiving devices share the BIP39 seed (Design B multi-device),
+    so they can open the container with their own copy of the seed —
+    no extra key exchange. Each receiver dedupes on `blob_id` via the
+    `HistorySyncImport` table, so a stale re-sync is a no-op.
+    """
+    identity = db.exec(select(Identity).limit(1)).first()
+    if identity is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="identity_not_initialized",
+        )
+
+    encrypted = build_encrypted_archive(db, identity)
+
+    from app.relay_client import (
+        RelayCredentials,
+        RelayError,
+        RelayUnauthorized,
+        RelayUnavailable,
+        upload_blob as relay_upload_blob,
+    )
+
+    auth = RelayCredentials(
+        username=identity.username,
+        signing_private_key=identity.signing_private_key,
+        device_id=identity.device_id,
+    )
+    try:
+        upload = relay_upload_blob(encrypted, auth)
+    except RelayUnauthorized as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_unauthorized:{error}",
+        ) from error
+    except RelayUnavailable as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"relay_unreachable:{error}",
+        ) from error
+    except RelayError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"relay_rejected:{error.status_code}",
+        ) from error
+
+    from app.routers.conversations import (
+        KIND_HISTORY_SYNC_OFFER,
+        _ensure_own_sibling_contacts,
+        send_one_to_one_payload,
+    )
+
+    siblings = _ensure_own_sibling_contacts(db, identity)
+    if not siblings:
+        return SyncToSiblingsResult(
+            blob_id=upload.blob_id,
+            size=upload.size,
+            siblings_notified=0,
+        )
+
+    offer_bytes = json.dumps(
+        {
+            "kind": KIND_HISTORY_SYNC_OFFER,
+            "blob_id": upload.blob_id,
+            "size": upload.size,
+        }
+    ).encode("utf-8")
+
+    notified = 0
+    for sibling in siblings:
+        try:
+            await send_one_to_one_payload(db, identity, sibling, offer_bytes)
+            notified += 1
+        except HTTPException as error:
+            log.info(
+                "history_sync offer to device %s failed: %s",
+                sibling.device_id,
+                getattr(error, "detail", error),
+            )
+    return SyncToSiblingsResult(
+        blob_id=upload.blob_id,
+        size=upload.size,
+        siblings_notified=notified,
+    )
 
 
 @router.post("/import", response_model=ImportSummary)

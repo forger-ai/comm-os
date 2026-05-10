@@ -191,6 +191,13 @@ def mock_relay(monkeypatch: pytest.MonkeyPatch) -> MockRelay:
     monkeypatch.setattr(
         "app.routers.attachments.relay_upload_blob", fake_upload_blob
     )
+    # The history-sync flow imports relay_upload_blob/download_blob
+    # lazily inside the endpoint and the dispatcher, so patch the
+    # module-level symbols too. Same intent as the attachments
+    # mocks above — every call site that takes a `relay_client.X`
+    # function reference should see the fake.
+    monkeypatch.setattr("app.relay_client.upload_blob", fake_upload_blob)
+    monkeypatch.setattr("app.relay_client.download_blob", fake_download_blob)
     monkeypatch.setattr(
         "app.routers.attachments.relay_download_blob", fake_download_blob
     )
