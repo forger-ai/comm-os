@@ -32,6 +32,7 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import VerifiedUserIcon from "@mui/icons-material/VerifiedUser";
 
 import { ApiError } from "./api/client";
+import { ImportSummary, exportBackup, importBackup } from "./api/backup";
 import {
   ContactPublic,
   addContact,
@@ -515,6 +516,10 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
               Mostrar frase de recuperacion
             </Button>
           </Box>
+
+          <Divider />
+
+          <BackupSection />
         </Stack>
       </CardContent>
 
@@ -567,6 +572,164 @@ function IdentityCard({ identity }: { identity: InitializedIdentity }) {
     </Card>
   );
 }
+
+function BackupSection() {
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importSummary, setImportSummary] = useState<ImportSummary | null>(
+    null,
+  );
+  const [importOpen, setImportOpen] = useState(false);
+  const [phrase, setPhrase] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+
+  const handleExport = async () => {
+    setExporting(true);
+    setImportError(null);
+    try {
+      await exportBackup();
+    } catch (err) {
+      setImportError(
+        err instanceof ApiError
+          ? `No pudimos exportar: ${err.message}`
+          : "No pudimos exportar.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImport = async () => {
+    if (!file || phrase.trim().length === 0) return;
+    setImporting(true);
+    setImportError(null);
+    setImportSummary(null);
+    try {
+      const summary = await importBackup(file, phrase.trim());
+      setImportSummary(summary);
+      setImportOpen(false);
+      setPhrase("");
+      setFile(null);
+    } catch (err) {
+      setImportError(
+        err instanceof ApiError
+          ? `No pudimos importar: ${err.message}`
+          : "No pudimos importar.",
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <Box>
+      <Typography variant="overline" color="text.secondary">
+        Respaldo local
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        Descarga un archivo cifrado con tu historial (contactos, mensajes,
+        canales, adjuntos, reacciones). Solo se abre con tu frase de
+        recuperacion. Para restaurar en otro equipo: instala CommOs,
+        ingresa la misma frase, y sube el archivo.
+      </Typography>
+      <Stack direction="row" spacing={1} sx={{ mt: 1 }} flexWrap="wrap" useFlexGap>
+        <Button
+          variant="contained"
+          onClick={() => void handleExport()}
+          disabled={exporting}
+          startIcon={
+            exporting ? <CircularProgress size={16} color="inherit" /> : null
+          }
+        >
+          Exportar respaldo
+        </Button>
+        <Button
+          variant="outlined"
+          onClick={() => {
+            setImportOpen(true);
+            setImportError(null);
+            setImportSummary(null);
+          }}
+        >
+          Importar respaldo
+        </Button>
+      </Stack>
+      {importSummary && (
+        <Alert severity="success" sx={{ mt: 1 }}>
+          Importado: {importSummary.contacts_added} contactos,{" "}
+          {importSummary.messages_added} mensajes,{" "}
+          {importSummary.channel_messages_added} mensajes de canal,{" "}
+          {importSummary.attachments_added} adjuntos.
+        </Alert>
+      )}
+      {importError && (
+        <Alert severity="error" sx={{ mt: 1 }}>
+          {importError}
+        </Alert>
+      )}
+
+      <Dialog
+        open={importOpen}
+        onClose={() => !importing && setImportOpen(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>Importar respaldo</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2}>
+            <Typography variant="body2" color="text.secondary">
+              Elegi el archivo .commos-backup y pega la frase de recuperacion
+              con la que se creo. Se ignoran filas que ya tengas localmente,
+              asi que reimportar el mismo archivo es seguro.
+            </Typography>
+            <Button variant="outlined" component="label">
+              {file ? file.name : "Seleccionar archivo"}
+              <input
+                type="file"
+                hidden
+                accept=".commos-backup,application/octet-stream"
+                onChange={(e) => {
+                  const next = e.target.files?.[0] ?? null;
+                  setFile(next);
+                }}
+              />
+            </Button>
+            <TextField
+              label="Frase de recuperacion (24 palabras)"
+              value={phrase}
+              onChange={(e) => setPhrase(e.target.value)}
+              multiline
+              minRows={3}
+              fullWidth
+            />
+            {importError && <Alert severity="error">{importError}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setImportOpen(false)} disabled={importing}>
+            Cancelar
+          </Button>
+          <Button
+            onClick={() => void handleImport()}
+            variant="contained"
+            disabled={
+              importing ||
+              !file ||
+              phrase.trim().split(/\s+/).filter(Boolean).length !== 24
+            }
+            startIcon={
+              importing ? <CircularProgress size={16} color="inherit" /> : null
+            }
+          >
+            Importar
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  );
+}
+
 
 function ContactsPanel({
   ownUsername,

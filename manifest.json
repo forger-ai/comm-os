@@ -1,8 +1,20 @@
 {
   "name": "comm-os",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.6.3",
+      "summary": "Encrypted local backup / restore (seed-locked .commos-backup files).",
+      "changes": [
+        "New `app.crypto.backup` module wraps any blob in a versioned, seed-encrypted container: `[ 8-byte magic 'COMMOSBK' | 1-byte version | 12-byte nonce | AES-GCM ciphertext+tag ]`. The AEAD key is derived via HKDF-SHA256(seed, info='commos-backup-key-v1'). The magic + version are bound into the AAD so a header swap can't trick the verifier.",
+        "Endpoints: `POST /api/backup/export` builds a ZIP archive containing the user's plaintext local state (contacts + verifications + workspaces + channels + members + messages + channel messages + reactions + attachments — including inline plaintext for any that are still in the local cache) and returns it encrypted with the local seed. `POST /api/backup/import` accepts a multipart file + the recovery phrase, decrypts, and merges row-by-row into the local DB.",
+        "Import is idempotent: every conflict-prone table has a stable cross-device handle (`client_id` for messages, `(target_kind, client_message_id, reactor_username, emoji)` for reactions, `(username, device_id)` for contacts, `id` for workspaces/channels/attachments). Re-running the same import is a no-op rather than a duplicate insert.",
+        "Out of scope for the export: Double Ratchet session state, pre-keys, peer / my channel keys. Those are device-bound and stale on another machine; the import recovers content, not crypto state. Future sessions and sender keys are established by the existing linking + pull flow.",
+        "Frontend: a new \"Respaldo local\" section in the identity card with two buttons. `Exportar respaldo` triggers a browser download of `comm-os-backup-<user>-<timestamp>.commos-backup`. `Importar respaldo` opens a dialog that asks for the file + the 24-word phrase and shows a per-table count on success (\"Importado: N contactos, M mensajes, ...\").",
+        "10 new pytest cases (199 total green): encrypt/decrypt round-trip, wrong-seed rejection, bad-magic rejection, export returns proper headers and a real zip after AEAD decrypt, 409 when no identity, full round-trip recovers messages + contacts after a DB wipe, idempotent re-import, 400 on wrong recovery phrase, 400 on garbage payload, export captures reactions and verifications. Frontend builds clean (152.8 KB gzipped)."
+      ]
+    },
     {
       "version": "0.6.2",
       "summary": "Reply / quote on 1:1 and channel messages.",

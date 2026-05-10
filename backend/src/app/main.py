@@ -11,6 +11,7 @@ from app.database_ext import init_app_db
 from app.health import router as health_router
 from app.relay_ws_client import run_push_consumer
 from app.routers.attachments import router as attachments_router
+from app.routers.backup import router as backup_router
 from app.routers.channel_messages import router as channel_messages_router
 from app.routers.contacts import router as contacts_router
 from app.routers.conversations import router as conversations_router
@@ -73,3 +74,4 @@ app.include_router(workspaces_router, prefix="/api")
 app.include_router(channel_messages_router, prefix="/api")
 app.include_router(search_router, prefix="/api")
 app.include_router(attachments_router, prefix="/api")
+app.include_router(backup_router, prefix="/api")

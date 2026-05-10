@@ -51,6 +51,12 @@ from app.crypto.session import (
     start_active,
     start_passive,
 )
+from app.crypto.backup import (
+    BackupCorrupt,
+    decrypt_backup,
+    derive_backup_key,
+    encrypt_backup,
+)
 from app.crypto.safety import (
     SafetyNumber,
     compute_safety_number,
@@ -64,6 +70,7 @@ from app.crypto.x3dh import (
 
 __all__ = [
     "ActiveStartResult",
+    "BackupCorrupt",
     "BlobAuthenticationFailed",
     "EncryptedBlob",
     "GeneratedIdentity",
@@ -84,13 +91,16 @@ __all__ = [
     "WireMessage",
     "X3DHActiveResult",
     "compute_safety_number",
+    "decrypt_backup",
     "decrypt_blob",
     "decrypt_group",
     "derive_active",
+    "derive_backup_key",
     "derive_identity_from_seed",
     "derive_passive",
     "deserialize_sender_state",
     "distribution_from_state",
+    "encrypt_backup",
     "encrypt_blob",
     "encrypt_group",
     "generate_identity",
