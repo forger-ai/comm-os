@@ -145,6 +145,13 @@ class Message(SQLModel, table=True):
     received_at: Optional[datetime] = None
     edited_at: Optional[datetime] = None
     deleted_at: Optional[datetime] = None
+    # Reply / quote: snapshot of the referenced message at send time.
+    # The pointer is not a FK because the original may not exist on
+    # every receiving device (joined late, freshly-linked sibling,
+    # etc.); the preview lets the bubble render the quote regardless.
+    reply_to_client_id: Optional[str] = Field(default=None, index=True)
+    reply_to_preview: Optional[str] = None
+    reply_to_sender_username: Optional[str] = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
@@ -271,6 +278,10 @@ class ChannelMessage(SQLModel, table=True):
     received_at: Optional[datetime] = None
     edited_at: Optional[datetime] = None
     deleted_at: Optional[datetime] = None
+    # Reply / quote — same semantics as Message.reply_to_*.
+    reply_to_client_id: Optional[str] = Field(default=None, index=True)
+    reply_to_preview: Optional[str] = None
+    reply_to_sender_username: Optional[str] = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 

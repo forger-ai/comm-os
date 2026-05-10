@@ -100,6 +100,10 @@ KIND_REACTION = "reaction"
 class SendMessageRequest(BaseModel):
     body: str = Field(default="", max_length=8192)
     attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+    reply_to_client_id: Optional[str] = None
+
+
+REPLY_PREVIEW_MAX = 200
 
 
 class AttachmentSummary(BaseModel):
@@ -112,6 +116,12 @@ class AttachmentSummary(BaseModel):
 class ReactionSummary(BaseModel):
     emoji: str
     reactor_username: str
+
+
+class ReplyPreview(BaseModel):
+    client_id: str
+    preview_body: str
+    sender_username: str
 
 
 class MessagePublic(BaseModel):
@@ -127,6 +137,7 @@ class MessagePublic(BaseModel):
     deleted_at: Optional[datetime] = None
     attachments: list[AttachmentSummary] = []
     reactions: list[ReactionSummary] = []
+    reply_to: Optional[ReplyPreview] = None
 
 
 class PullSummary(BaseModel):
@@ -273,6 +284,19 @@ def _reactions_for(
     ]
 
 
+def _message_reply_preview(msg: Message) -> Optional[ReplyPreview]:
+    if not (
+        msg.reply_to_client_id
+        and msg.reply_to_sender_username is not None
+    ):
+        return None
+    return ReplyPreview(
+        client_id=msg.reply_to_client_id,
+        preview_body=msg.reply_to_preview or "",
+        sender_username=msg.reply_to_sender_username,
+    )
+
+
 def _to_message_public(msg: Message, db: DbSession) -> MessagePublic:
     rows = db.exec(
         select(Attachment).where(Attachment.message_id == msg.id)
@@ -299,7 +323,89 @@ def _to_message_public(msg: Message, db: DbSession) -> MessagePublic:
         reactions=_reactions_for(
             db, target_kind="1to1", client_message_id=msg.client_id
         ),
+        reply_to=_message_reply_preview(msg),
     )
+
+
+def _parse_reply_envelope(value: Any) -> dict[str, Optional[str]]:
+    """Translate an envelope's `reply_to` payload into Message constructor kwargs.
+
+    Returns a dict with `reply_to_client_id`, `reply_to_preview`,
+    `reply_to_sender_username`. Tolerates a missing payload (all None)
+    and silently ignores malformed fields rather than aborting the
+    message receive — the message itself is still useful even if the
+    quote metadata is unusable.
+    """
+    if not isinstance(value, dict):
+        return {
+            "reply_to_client_id": None,
+            "reply_to_preview": None,
+            "reply_to_sender_username": None,
+        }
+    cid = value.get("client_id")
+    preview = value.get("preview_body")
+    sender = value.get("sender_username")
+    return {
+        "reply_to_client_id": cid if isinstance(cid, str) else None,
+        "reply_to_preview": preview if isinstance(preview, str) else None,
+        "reply_to_sender_username": (
+            sender if isinstance(sender, str) else None
+        ),
+    }
+
+
+def _resolve_reply_target(
+    db: DbSession, peer_username: str, reply_to_client_id: Optional[str]
+) -> Optional[dict[str, str]]:
+    """Validate the reply target and snapshot it for the envelope.
+
+    Looks up a non-deleted Message in the local thread with `peer_username`
+    by `client_id`. Returns a dict with `client_id`, `preview_body`
+    (truncated), and `sender_username` ready to drop into the envelope.
+    """
+    if not reply_to_client_id:
+        return None
+    rows = db.exec(
+        select(Contact).where(Contact.username == peer_username)
+    ).all()
+    contact_ids = [c.id for c in rows]
+    if not contact_ids:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="reply_target_not_found",
+        )
+    target = db.exec(
+        select(Message)
+        .where(Message.contact_id.in_(contact_ids))  # type: ignore[union-attr]
+        .where(Message.client_id == reply_to_client_id)
+    ).first()
+    if target is None or target.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="reply_target_not_found",
+        )
+    sender = _peer_or_self_sender_for(db, target)
+    preview = (target.body or "")[:REPLY_PREVIEW_MAX]
+    return {
+        "client_id": reply_to_client_id,
+        "preview_body": preview,
+        "sender_username": sender,
+    }
+
+
+def _peer_or_self_sender_for(db: DbSession, msg: Message) -> str:
+    """Return the username that authored `msg`.
+
+    Outgoing rows are the local user; incoming rows are whatever
+    Contact the row points at (one of the peer's devices, all sharing
+    a username).
+    """
+    if msg.direction == "outgoing":
+        identity = db.exec(select(Identity).limit(1)).first()
+        if identity is not None:
+            return identity.username
+    contact = db.get(Contact, msg.contact_id)
+    return contact.username if contact else "?"
 
 
 def _resolve_outgoing_attachments(
@@ -758,6 +864,7 @@ def _dispatch_decrypted_payload(
             client_id = decoded.get("client_id") if isinstance(
                 decoded.get("client_id"), str
             ) else None
+            reply_fields = _parse_reply_envelope(decoded.get("reply_to"))
             message = Message(
                 contact_id=contact.id,
                 client_id=client_id,
@@ -765,6 +872,7 @@ def _dispatch_decrypted_payload(
                 body=body,
                 status="received",
                 received_at=received_at,
+                **reply_fields,
             )
             db.add(message)
             db.flush()
@@ -947,6 +1055,11 @@ def _process_channel_message(
     body_text = plaintext.decode("utf-8", errors="replace")
     attachments_payload: Optional[list[Any]] = None
     inner_client_id: Optional[str] = None
+    inner_reply_fields: dict[str, Optional[str]] = {
+        "reply_to_client_id": None,
+        "reply_to_preview": None,
+        "reply_to_sender_username": None,
+    }
     try:
         decoded_inner = json.loads(body_text)
     except json.JSONDecodeError:
@@ -956,6 +1069,9 @@ def _process_channel_message(
         attachments_payload = decoded_inner.get("attachments")
         if isinstance(decoded_inner.get("client_id"), str):
             inner_client_id = decoded_inner["client_id"]
+        inner_reply_fields = _parse_reply_envelope(
+            decoded_inner.get("reply_to")
+        )
 
     # Multi-device self-sync: when the channel ciphertext came from one
     # of our own siblings (its 1:1 envelope was signed by `me`), the
@@ -975,6 +1091,7 @@ def _process_channel_message(
         iteration=ciphertext.iteration,
         sent_at=received_at if is_from_self else None,
         received_at=None if is_from_self else received_at,
+        **inner_reply_fields,
     )
     db.add(channel_message)
     db.flush()
@@ -1034,6 +1151,7 @@ def _process_self_sync_message(
         if isinstance(payload.get("client_id"), str)
         else None
     )
+    reply_fields = _parse_reply_envelope(payload.get("reply_to"))
     message = Message(
         contact_id=target.id,
         client_id=client_id,
@@ -1041,6 +1159,7 @@ def _process_self_sync_message(
         body=body,
         status="sent",
         sent_at=received_at,
+        **reply_fields,
     )
     db.add(message)
     db.flush()
@@ -1317,19 +1436,28 @@ async def send_message(
 
     attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
 
+    # Reply target: only allow replying to a message the local user
+    # already has in this conversation's history. Snapshot a truncated
+    # body so the receiver can render the quote even if the original
+    # never reached their device.
+    reply_snapshot = _resolve_reply_target(
+        db, username, payload.reply_to_client_id
+    )
+
     # Cross-device handle: every receiving device anchors the same
     # logical message on the same `client_id`, so future edit / delete /
     # reaction envelopes can target it on every machine.
     client_id = _uuid.uuid4().hex
     envelope_attachments = _envelope_attachments(attachments)
-    wrapped = json.dumps(
-        {
-            "kind": KIND_USER_MESSAGE,
-            "client_id": client_id,
-            "body": payload.body,
-            "attachments": envelope_attachments,
-        }
-    ).encode("utf-8")
+    envelope_body: dict[str, Any] = {
+        "kind": KIND_USER_MESSAGE,
+        "client_id": client_id,
+        "body": payload.body,
+        "attachments": envelope_attachments,
+    }
+    if reply_snapshot is not None:
+        envelope_body["reply_to"] = reply_snapshot
+    wrapped = json.dumps(envelope_body).encode("utf-8")
 
     # Fan out independently to every peer device. Each device has its
     # own session and its own ratchet state, so a transient relay error
@@ -1347,15 +1475,16 @@ async def send_message(
     # contacting siblings do not block the primary peer send.
     siblings = _ensure_own_sibling_contacts(db, identity)
     if siblings:
-        self_sync_payload = json.dumps(
-            {
-                "kind": KIND_SELF_SYNC_MESSAGE,
-                "client_id": client_id,
-                "to_username": username,
-                "body": payload.body,
-                "attachments": envelope_attachments,
-            }
-        ).encode("utf-8")
+        self_sync_obj: dict[str, Any] = {
+            "kind": KIND_SELF_SYNC_MESSAGE,
+            "client_id": client_id,
+            "to_username": username,
+            "body": payload.body,
+            "attachments": envelope_attachments,
+        }
+        if reply_snapshot is not None:
+            self_sync_obj["reply_to"] = reply_snapshot
+        self_sync_payload = json.dumps(self_sync_obj).encode("utf-8")
         for sibling in siblings:
             try:
                 await send_one_to_one_payload(
@@ -1379,6 +1508,11 @@ async def send_message(
         body=payload.body,
         status="sent",
         sent_at=now,
+        reply_to_client_id=reply_snapshot["client_id"] if reply_snapshot else None,
+        reply_to_preview=reply_snapshot["preview_body"] if reply_snapshot else None,
+        reply_to_sender_username=(
+            reply_snapshot["sender_username"] if reply_snapshot else None
+        ),
     )
     db.add(message)
     db.flush()

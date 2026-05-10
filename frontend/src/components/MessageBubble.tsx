@@ -17,8 +17,9 @@ import CloseIcon from "@mui/icons-material/Close";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import EditIcon from "@mui/icons-material/Edit";
 import MoreVertIcon from "@mui/icons-material/MoreVert";
+import ReplyIcon from "@mui/icons-material/Reply";
 
-import type { ReactionSummary } from "../api/conversations";
+import type { ReactionSummary, ReplyPreview } from "../api/conversations";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "😂", "🙏", "🚀"];
 
@@ -30,6 +31,9 @@ export type MessageBubbleProps = {
   deletedAtMs?: number | null;
   ownUsername: string;
   reactions: ReactionSummary[];
+  /** Snapshot of the message this one is replying to, rendered as a
+   * small inset above the body inside the bubble. */
+  replyTo?: ReplyPreview | null;
   /** Children render INSIDE the bubble (above reactions). Used for body
    * + attachment chips so the bubble background wraps both. */
   children: ReactNode;
@@ -39,6 +43,7 @@ export type MessageBubbleProps = {
   canMutate: boolean;
   onEdit?: (newBody: string) => Promise<void> | void;
   onDelete?: () => Promise<void> | void;
+  onReply?: () => void;
   onAddReaction: (emoji: string) => Promise<void> | void;
   onRemoveReaction: (emoji: string) => Promise<void> | void;
 };
@@ -52,11 +57,13 @@ export function MessageBubble(props: MessageBubbleProps) {
     deletedAtMs,
     ownUsername,
     reactions,
+    replyTo,
     children,
     header,
     canMutate,
     onEdit,
     onDelete,
+    onReply,
     onAddReaction,
     onRemoveReaction,
   } = props;
@@ -121,28 +128,10 @@ export function MessageBubble(props: MessageBubbleProps) {
 
       <Stack direction="row" spacing={0.5} alignItems="flex-start">
         {ownBubble && !isDeleted && (
-          <Box
-            className="bubble-actions"
-            sx={{
-              opacity: 0,
-              transition: "opacity 80ms",
-              alignSelf: "center",
-              display: "flex",
-            }}
-          >
-            <Tooltip title="Reaccionar">
-              <IconButton size="small" onClick={openReactionPicker}>
-                <AddReactionOutlinedIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-            {canMutate && (
-              <Tooltip title="Más acciones">
-                <IconButton size="small" onClick={openMenu}>
-                  <MoreVertIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            )}
-          </Box>
+          <BubbleActions
+            onReact={openReactionPicker}
+            onMore={canMutate || onReply ? openMenu : undefined}
+          />
         )}
 
         <Box
@@ -203,25 +192,56 @@ export function MessageBubble(props: MessageBubbleProps) {
               </Stack>
             </Stack>
           ) : (
-            children
+            <>
+              {replyTo && (
+                <Box
+                  sx={{
+                    borderLeft: 3,
+                    borderColor: ownBubble
+                      ? "rgba(255,255,255,0.6)"
+                      : "primary.main",
+                    px: 1,
+                    py: 0.25,
+                    mb: 0.75,
+                    opacity: 0.85,
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      display: "block",
+                      fontWeight: 600,
+                      color: ownBubble
+                        ? "primary.contrastText"
+                        : "primary.main",
+                    }}
+                  >
+                    @{replyTo.sender_username}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      display: "block",
+                      whiteSpace: "pre-wrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      maxHeight: "3.6em",
+                    }}
+                  >
+                    {replyTo.preview_body || "(mensaje vacio)"}
+                  </Typography>
+                </Box>
+              )}
+              {children}
+            </>
           )}
         </Box>
 
         {!ownBubble && !isDeleted && (
-          <Box
-            className="bubble-actions"
-            sx={{
-              opacity: 0,
-              transition: "opacity 80ms",
-              alignSelf: "center",
-            }}
-          >
-            <Tooltip title="Reaccionar">
-              <IconButton size="small" onClick={openReactionPicker}>
-                <AddReactionOutlinedIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
-          </Box>
+          <BubbleActions
+            onReact={openReactionPicker}
+            onMore={onReply ? openMenu : undefined}
+          />
         )}
       </Stack>
 
@@ -285,6 +305,17 @@ export function MessageBubble(props: MessageBubbleProps) {
         open={Boolean(menuAnchor)}
         onClose={closeMenu}
       >
+        {onReply && (
+          <MenuItem
+            onClick={() => {
+              closeMenu();
+              onReply();
+            }}
+          >
+            <ReplyIcon fontSize="small" sx={{ mr: 1 }} />
+            Responder
+          </MenuItem>
+        )}
         {onEdit && (
           <MenuItem onClick={startEdit}>
             <EditIcon fontSize="small" sx={{ mr: 1 }} />
@@ -324,6 +355,40 @@ export function MessageBubble(props: MessageBubbleProps) {
     </Box>
   );
 }
+
+function BubbleActions({
+  onReact,
+  onMore,
+}: {
+  onReact: (e: React.MouseEvent<HTMLElement>) => void;
+  onMore?: (e: React.MouseEvent<HTMLElement>) => void;
+}) {
+  return (
+    <Box
+      className="bubble-actions"
+      sx={{
+        opacity: 0,
+        transition: "opacity 80ms",
+        alignSelf: "center",
+        display: "flex",
+      }}
+    >
+      <Tooltip title="Reaccionar">
+        <IconButton size="small" onClick={onReact}>
+          <AddReactionOutlinedIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      {onMore && (
+        <Tooltip title="Más acciones">
+          <IconButton size="small" onClick={onMore}>
+            <MoreVertIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      )}
+    </Box>
+  );
+}
+
 
 type ReactionGroup = {
   emoji: string;

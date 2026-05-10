@@ -23,6 +23,7 @@ import { ApiError } from "../api/client";
 import { ContactPublic, fetchSafetyNumber } from "../api/contacts";
 import {
   MessagePublic,
+  ReplyPreview,
   addReaction,
   deleteMessage,
   editMessage,
@@ -33,6 +34,7 @@ import {
 } from "../api/conversations";
 import { useRealtimeRefresh } from "../api/realtime";
 import { MessageBubble } from "./MessageBubble";
+import { ReplyComposeBanner } from "./ReplyComposeBanner";
 import { VerifyContactDialog } from "./VerifyContactDialog";
 import {
   AttachmentComposer,
@@ -65,6 +67,7 @@ export function ConversationView({
   const [pullStatus, setPullStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ReplyPreview | null>(null);
   // Local override so the header icon flips immediately after the
   // user closes the verify dialog, without needing the parent to
   // re-fetch the contact list.
@@ -205,7 +208,13 @@ export function ConversationView({
     setSending(true);
     setError(null);
     try {
-      await sendMessage(contact.username, draft, readyAttachmentIds);
+      await sendMessage(
+        contact.username,
+        draft,
+        readyAttachmentIds,
+        replyTarget?.client_id ?? null,
+      );
+      setReplyTarget(null);
       setDraft("");
       setPending([]);
       await refresh();
@@ -334,7 +343,20 @@ export function ConversationView({
                       editedAtMs={m.edited_at ? new Date(m.edited_at).getTime() : null}
                       deletedAtMs={m.deleted_at ? new Date(m.deleted_at).getTime() : null}
                       reactions={m.reactions}
+                      replyTo={m.reply_to}
                       canMutate={canMutate}
+                      onReply={
+                        m.client_id && !m.deleted_at
+                          ? () =>
+                              setReplyTarget({
+                                client_id: m.client_id!,
+                                preview_body: m.body,
+                                sender_username: own
+                                  ? ownUsername
+                                  : contact.username,
+                              })
+                          : undefined
+                      }
                       onEdit={
                         canMutate && m.client_id
                           ? async (newBody) => {
@@ -387,6 +409,12 @@ export function ConversationView({
             component="form"
             onSubmit={handleSend}
           >
+            {replyTarget && (
+              <ReplyComposeBanner
+                preview={replyTarget}
+                onCancel={() => setReplyTarget(null)}
+              />
+            )}
             <AttachmentComposer
               pending={pending}
               onAdd={handleAddFiles}

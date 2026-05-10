@@ -1,8 +1,21 @@
 {
   "name": "comm-os",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.6.2",
+      "summary": "Reply / quote on 1:1 and channel messages.",
+      "changes": [
+        "Every message can optionally reference another via `reply_to_client_id`. The send endpoint validates the target is a non-deleted message in the same thread, snapshots a 200-char preview + sender username, and includes them in the encrypted envelope so the receiver can render the quote even if they don't have the original locally (joined a channel late, freshly-linked sibling without history, etc.).",
+        "Schema additions on `Message` and `ChannelMessage`: `reply_to_client_id`, `reply_to_preview`, `reply_to_sender_username`. No FK — the original may not exist on every receiving device. Idempotent migration adds the three columns to legacy DBs.",
+        "`SendMessageRequest` / `SendChannelMessageRequest` accept `reply_to_client_id`; 404 `reply_target_not_found` when the id is unknown or the target is soft-deleted. Receive dispatchers persist the three fields from envelopes onto the new row.",
+        "`MessagePublic` / `ChannelMessagePublic` gain `reply_to: {client_id, preview_body, sender_username} | null`. The quote snapshot stays frozen at send time: editing the original later does not rewrite history (matches Slack/WhatsApp expectation).",
+        "Frontend: every bubble's hover-revealed `…` menu now exposes \"Responder\". Picking it sets a `replyTarget` and the compose row shows a `ReplyComposeBanner` (left-bordered preview with X to cancel) above the textfield. When the user hits Send, `reply_to_client_id` rides along on the request and the banner clears.",
+        "Frontend: each bubble renders an inset quote block above the body — `@sender_username` + truncated preview — styled to contrast with the bubble background. Both 1:1 and channel views share the same component.",
+        "9 new pytest cases (189 total green): reply persists `reply_to`, 404 on unknown target, 404 on deleted target, preview truncates to 200 chars, snapshot stays frozen after edit, channel reply round-trip, channel 404s mirror the 1:1 paths, and the default `reply_to: null` for non-replies. Frontend builds clean (151.9 KB gzipped)."
+      ]
+    },
     {
       "version": "0.6.1",
       "summary": "Out-of-band identity verification (safety numbers).",

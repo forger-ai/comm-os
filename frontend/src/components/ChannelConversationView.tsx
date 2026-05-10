@@ -27,10 +27,11 @@ import {
   sendChannelMessage,
 } from "../api/channelMessages";
 import { ApiError } from "../api/client";
-import { pullMessages } from "../api/conversations";
+import { pullMessages, ReplyPreview } from "../api/conversations";
 import { useRealtimeRefresh } from "../api/realtime";
 import { ChannelPublic } from "../api/workspaces";
 import { MessageBubble } from "./MessageBubble";
+import { ReplyComposeBanner } from "./ReplyComposeBanner";
 import {
   AttachmentComposer,
   FileDropZone,
@@ -64,6 +65,7 @@ export function ChannelConversationView({
   const [error, setError] = useState<string | null>(null);
   const [lastSendSummary, setLastSendSummary] =
     useState<ChannelSendSummary | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ReplyPreview | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const refresh = useCallback(
@@ -197,10 +199,12 @@ export function ChannelConversationView({
         channel.id,
         draft,
         readyAttachmentIds,
+        replyTarget?.client_id ?? null,
       );
       setLastSendSummary(summary);
       setDraft("");
       setPending([]);
+      setReplyTarget(null);
       await refresh();
     } catch (err) {
       setError(
@@ -325,6 +329,7 @@ export function ChannelConversationView({
                       editedAtMs={m.edited_at ? new Date(m.edited_at).getTime() : null}
                       deletedAtMs={m.deleted_at ? new Date(m.deleted_at).getTime() : null}
                       reactions={m.reactions}
+                      replyTo={m.reply_to}
                       canMutate={canMutate}
                       header={
                         !own ? (
@@ -336,6 +341,16 @@ export function ChannelConversationView({
                             @{m.sender_username}
                           </Typography>
                         ) : null
+                      }
+                      onReply={
+                        m.client_id && !m.deleted_at
+                          ? () =>
+                              setReplyTarget({
+                                client_id: m.client_id!,
+                                preview_body: m.body,
+                                sender_username: m.sender_username,
+                              })
+                          : undefined
                       }
                       onEdit={
                         canMutate && m.client_id
@@ -389,6 +404,12 @@ export function ChannelConversationView({
             component="form"
             onSubmit={handleSend}
           >
+            {replyTarget && (
+              <ReplyComposeBanner
+                preview={replyTarget}
+                onCancel={() => setReplyTarget(null)}
+              />
+            )}
             <AttachmentComposer
               pending={pending}
               onAdd={handleAddFiles}

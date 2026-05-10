@@ -1,6 +1,6 @@
 import type { AttachmentSummary } from "./attachments";
 import { del, get, patch, post } from "./client";
-import type { ReactionSummary } from "./conversations";
+import type { ReactionSummary, ReplyPreview } from "./conversations";
 
 export type ChannelMessagePublic = {
   id: string;
@@ -17,6 +17,7 @@ export type ChannelMessagePublic = {
   created_at: string;
   attachments: AttachmentSummary[];
   reactions: ReactionSummary[];
+  reply_to: ReplyPreview | null;
 };
 
 export type ChannelSendSummary = {
@@ -39,11 +40,16 @@ export const sendChannelMessage = (
   channelId: string,
   body: string,
   attachmentIds: string[] = [],
+  replyToClientId: string | null = null,
   signal?: AbortSignal,
 ) =>
   post<ChannelSendSummary>(
     `/api/channels/${encodeURIComponent(channelId)}/messages`,
-    { body, attachment_ids: attachmentIds },
+    {
+      body,
+      attachment_ids: attachmentIds,
+      reply_to_client_id: replyToClientId,
+    },
     signal,
   );
 

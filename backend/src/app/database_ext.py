@@ -208,17 +208,27 @@ def _migrate_message_edit_delete() -> None:
       - `edited_at` and `deleted_at` are non-null when the message has
         been mutated; the FTS5 trigger on update covers edits, and
         the UI renders soft-deletes as a "Mensaje eliminado" placeholder.
+      - v0.6.2 added `reply_to_*` columns for the quote feature; these
+        are nullable strings that snapshot the referenced message at
+        send time. No FK because the original may not be present on
+        every receiving device.
     """
     additions = {
         "message": [
             ("client_id", "TEXT"),
             ("edited_at", "TIMESTAMP"),
             ("deleted_at", "TIMESTAMP"),
+            ("reply_to_client_id", "TEXT"),
+            ("reply_to_preview", "TEXT"),
+            ("reply_to_sender_username", "TEXT"),
         ],
         "channelmessage": [
             ("client_id", "TEXT"),
             ("edited_at", "TIMESTAMP"),
             ("deleted_at", "TIMESTAMP"),
+            ("reply_to_client_id", "TEXT"),
+            ("reply_to_preview", "TEXT"),
+            ("reply_to_sender_username", "TEXT"),
         ],
     }
     with engine.begin() as conn:

@@ -8,6 +8,12 @@ export type ReactionSummary = {
   reactor_username: string;
 };
 
+export type ReplyPreview = {
+  client_id: string;
+  preview_body: string;
+  sender_username: string;
+};
+
 export type MessagePublic = {
   id: string;
   client_id: string | null;
@@ -21,6 +27,7 @@ export type MessagePublic = {
   deleted_at: string | null;
   attachments: AttachmentSummary[];
   reactions: ReactionSummary[];
+  reply_to: ReplyPreview | null;
 };
 
 export type PullSummary = {
@@ -39,11 +46,16 @@ export const sendMessage = (
   username: string,
   body: string,
   attachmentIds: string[] = [],
+  replyToClientId: string | null = null,
   signal?: AbortSignal,
 ) =>
   post<MessagePublic>(
     `/api/conversations/${encodeURIComponent(username)}/messages`,
-    { body, attachment_ids: attachmentIds },
+    {
+      body,
+      attachment_ids: attachmentIds,
+      reply_to_client_id: replyToClientId,
+    },
     signal,
   );
 

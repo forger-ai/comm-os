@@ -74,6 +74,7 @@ log = logging.getLogger(__name__)
 class SendChannelMessageRequest(BaseModel):
     body: str = Field(default="", max_length=8192)
     attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+    reply_to_client_id: Optional[str] = None
 
 
 class ChannelMessagePublic(BaseModel):
@@ -91,9 +92,13 @@ class ChannelMessagePublic(BaseModel):
     created_at: datetime
     attachments: list[AttachmentSummary] = []
     reactions: list["ReactionSummaryRef"] = []
+    reply_to: Optional["ReplyPreviewRef"] = None
 
 
-from app.routers.conversations import ReactionSummary as ReactionSummaryRef  # noqa: E402
+from app.routers.conversations import (  # noqa: E402
+    ReactionSummary as ReactionSummaryRef,
+    ReplyPreview as ReplyPreviewRef,
+)
 
 
 class ChannelSendSummary(BaseModel):
@@ -123,6 +128,31 @@ def _require_channel(db: DbSession, channel_id: str) -> Channel:
     return channel
 
 
+def _resolve_channel_reply_target(
+    db: DbSession, channel_id: str, reply_to_client_id: Optional[str]
+) -> Optional[dict]:
+    """Validate a reply target in a channel and snapshot it for the envelope."""
+    if not reply_to_client_id:
+        return None
+    target = db.exec(
+        select(ChannelMessage)
+        .where(ChannelMessage.channel_id == channel_id)
+        .where(ChannelMessage.client_id == reply_to_client_id)
+    ).first()
+    if target is None or target.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="reply_target_not_found",
+        )
+    from app.routers.conversations import REPLY_PREVIEW_MAX
+
+    return {
+        "client_id": reply_to_client_id,
+        "preview_body": (target.body or "")[:REPLY_PREVIEW_MAX],
+        "sender_username": target.sender_username,
+    }
+
+
 def _require_membership(db: DbSession, channel: Channel, username: str) -> None:
     member = db.exec(
         select(ChannelMember).where(
@@ -146,6 +176,16 @@ def _to_public(message: ChannelMessage, db: DbSession) -> ChannelMessagePublic:
     from app.routers.conversations import _reactions_for
 
     is_deleted = message.deleted_at is not None
+    reply_to = None
+    if (
+        message.reply_to_client_id
+        and message.reply_to_sender_username is not None
+    ):
+        reply_to = ReplyPreviewRef(
+            client_id=message.reply_to_client_id,
+            preview_body=message.reply_to_preview or "",
+            sender_username=message.reply_to_sender_username,
+        )
     return ChannelMessagePublic(
         id=message.id,
         client_id=message.client_id,
@@ -170,6 +210,7 @@ def _to_public(message: ChannelMessage, db: DbSession) -> ChannelMessagePublic:
         reactions=_reactions_for(
             db, target_kind="channel", client_message_id=message.client_id
         ),
+        reply_to=reply_to,
     )
 
 
@@ -262,6 +303,11 @@ async def send_channel_message(
 
     attachments = _resolve_outgoing_attachments(db, payload.attachment_ids)
 
+    # Reply target: only allow replying to a message in this channel.
+    reply_snapshot = _resolve_channel_reply_target(
+        db, channel_id, payload.reply_to_client_id
+    )
+
     # Cross-device handle: every receiving device anchors the same
     # logical channel message on the same `client_id`, so future edit /
     # delete / reaction envelopes can target it on every machine.
@@ -269,13 +315,14 @@ async def send_channel_message(
 
     # Encrypt a JSON wrapper so attachment metadata stays under the
     # group cipher (the relay only sees the outer ciphertext).
-    inner = json.dumps(
-        {
-            "body": payload.body,
-            "client_id": client_id,
-            "attachments": _envelope_attachments(attachments),
-        }
-    ).encode("utf-8")
+    inner_obj: dict = {
+        "body": payload.body,
+        "client_id": client_id,
+        "attachments": _envelope_attachments(attachments),
+    }
+    if reply_snapshot is not None:
+        inner_obj["reply_to"] = reply_snapshot
+    inner = json.dumps(inner_obj).encode("utf-8")
 
     associated_data = _channel_associated_data(channel.id, identity.username)
     ciphertext = encrypt_group(sender_state, inner, associated_data)
@@ -405,6 +452,15 @@ async def send_channel_message(
         distribution_id=ciphertext.distribution_id,
         iteration=ciphertext.iteration,
         sent_at=_utcnow(),
+        reply_to_client_id=(
+            reply_snapshot["client_id"] if reply_snapshot else None
+        ),
+        reply_to_preview=(
+            reply_snapshot["preview_body"] if reply_snapshot else None
+        ),
+        reply_to_sender_username=(
+            reply_snapshot["sender_username"] if reply_snapshot else None
+        ),
     )
     db.add(message)
     db.flush()
