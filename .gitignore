@@ -24,6 +24,9 @@ backend/data/*.sqlite-journal
 backend/data/*.sqlite-shm
 backend/data/*.sqlite-wal
 
+# dev-up.sh scratch (logs, pids, per-device sqlite)
+dev/
+
 # Env files
 .env
 .env.*
