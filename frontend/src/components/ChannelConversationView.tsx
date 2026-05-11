@@ -219,9 +219,9 @@ export function ChannelConversationView({
 
   return (
     <Card variant="outlined" sx={{ width: "100%" }}>
-      <CardContent>
+      <CardContent sx={{ p: { xs: 1.5, sm: 2.5 } }}>
         <Stack spacing={2}>
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1.5} alignItems="center">
             <IconButton
               size="small"
               onClick={onBack}
@@ -229,9 +229,28 @@ export function ChannelConversationView({
             >
               <ArrowBackIcon fontSize="small" />
             </IconButton>
-            <Box sx={{ flex: 1 }}>
-              <Typography variant="h6">#{channel.name}</Typography>
-              <Typography variant="body2" color="text.secondary">
+            <Box
+              sx={{
+                width: 40,
+                height: 40,
+                borderRadius: 1.5,
+                background: (t) =>
+                  `linear-gradient(135deg, ${t.palette.primary.main}, ${t.palette.secondary.main})`,
+                color: "#fff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontWeight: 700,
+                fontSize: 18,
+              }}
+            >
+              #
+            </Box>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Typography variant="h6" fontWeight={700} noWrap>
+                #{channel.name}
+              </Typography>
+              <Typography variant="body2" color="text.secondary" noWrap>
                 {workspaceName}
               </Typography>
             </Box>
@@ -286,12 +305,12 @@ export function ChannelConversationView({
           <Box
             ref={scrollRef}
             sx={{
-              height: 360,
+              height: { xs: 420, md: 540 },
               overflowY: "auto",
               border: 1,
               borderColor: "divider",
-              borderRadius: 1,
-              p: 2,
+              borderRadius: 2,
+              p: { xs: 1.5, sm: 2 },
               backgroundColor: "background.default",
             }}
           >
@@ -305,16 +324,20 @@ export function ChannelConversationView({
                 <CircularProgress size={20} />
               </Box>
             ) : messages.length === 0 ? (
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                textAlign="center"
-                sx={{ mt: 4 }}
+              <Stack
+                alignItems="center"
+                justifyContent="center"
+                sx={{ height: "100%", textAlign: "center", color: "text.secondary", px: 3 }}
               >
-                Aun no hay mensajes en #{channel.name}.
-              </Typography>
+                <Typography variant="body1" fontWeight={600}>
+                  #{channel.name} esta vacio
+                </Typography>
+                <Typography variant="body2" sx={{ mt: 0.5 }}>
+                  Escribe el primer mensaje para empezar la conversacion del canal.
+                </Typography>
+              </Stack>
             ) : (
-              <Stack spacing={1}>
+              <Stack spacing={1.25}>
                 {messages.map((m) => {
                   const own = m.sender_username === ownUsername;
                   const hasBody = m.body && m.body.length > 0;

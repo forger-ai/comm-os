@@ -1,8 +1,25 @@
 {
   "name": "comm-os",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
   "changelog": [
+    {
+      "version": "0.7.0",
+      "summary": "UI polish pass — new theme with dark mode, sidebar app shell, polished bubbles + onboarding + settings drawer.",
+      "changes": [
+        "New visual identity: warm indigo/teal palette anchored on `#5b6cff` (light) / `#7c8bff` (dark), Inter typography, 12px shape radius, subtle elevation. MUI components get global overrides (button radius, chip pill shape, outlined input, dialog corner, etc.) so every screen inherits the new feel.",
+        "Three-state color mode: `auto` follows `prefers-color-scheme`, `light` and `dark` are explicit overrides. Preference persists to localStorage. Toggle lives in Settings → Apariencia (and in a quick-access icon on narrow screens).",
+        "App shell refactor: replaces the top tab bar with a left sidebar (Contactos / Espacios / Buscar) on desktop and a compact AppBar on narrow viewports. The user pill at the bottom-left opens a Settings drawer rather than dominating the main view.",
+        "New `UsernameAvatar` component: deterministic-color circle with initials, FNV-1a-hashed so two users always see the same color for the same handle. Optional green verified shield overlay. Used in the contact list, conversation header, mobile AppBar, and Settings drawer.",
+        "Onboarding: gradient hero card with bigger title, tri-state mode toggle (Crear nueva / Restaurar / Vincular), friendlier copy explaining that backups can sync history later, and full-width primary button.",
+        "Contact list: now a tappable List with avatars, verified badges, display-name secondary, and a polished empty state with icon + copy. The whole row opens the chat (cleaner than a separate chat icon).",
+        "Conversation views (1:1 + channel): header includes avatar + verified shield + display name (or the channel's brand-gradient `#` tile + workspace name). Message container grows to 540px on desktop, friendlier empty states (\"Empieza la conversacion con @bob\" with the peer's avatar), reduced padding on mobile.",
+        "MessageBubble: asymmetric border radius (the bottom corner pointing toward the sender stays small to evoke a chat tail), subtle 1px shadow, light-mode lavender background for incoming bubbles, time formatted via the new `util/time.ts` helper (`HH:mm`, `ayer HH:mm`, etc.).",
+        "Settings drawer (new): identity block with avatar + device chip + fingerprint, Apariencia toggle (light/auto/dark), Publish at relay, Mostrar frase de recuperacion, and the full Respaldo local section (Exportar / Importar / Sincronizar a mis equipos). Replaces the old always-visible IdentityCard so the main view focuses on conversations.",
+        "Splits the previous monolithic 970-LOC `App.tsx` into focused components (`IdentitySetup`, `SettingsDrawer`, `ContactsPanel`, `UsernameAvatar`, `util/time`). App.tsx is now ~370 LOC: state plumbing, layout shell, and routing between views.",
+        "Frontend builds clean (158.8 KB gzipped). All 205 backend tests still green — this is a pure UI commit."
+      ]
+    },
     {
       "version": "0.6.4",
       "summary": "Auto history sync between own devices via seed-encrypted relay blob + offer envelope.",

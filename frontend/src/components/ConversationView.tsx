@@ -35,6 +35,7 @@ import {
 import { useRealtimeRefresh } from "../api/realtime";
 import { MessageBubble } from "./MessageBubble";
 import { ReplyComposeBanner } from "./ReplyComposeBanner";
+import { UsernameAvatar } from "./UsernameAvatar";
 import { VerifyContactDialog } from "./VerifyContactDialog";
 import {
   AttachmentComposer,
@@ -231,9 +232,9 @@ export function ConversationView({
 
   return (
     <Card variant="outlined" sx={{ width: "100%" }}>
-      <CardContent>
+      <CardContent sx={{ p: { xs: 1.5, sm: 2.5 } }}>
         <Stack spacing={2}>
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1.5} alignItems="center">
             <IconButton
               size="small"
               onClick={onBack}
@@ -241,23 +242,17 @@ export function ConversationView({
             >
               <ArrowBackIcon fontSize="small" />
             </IconButton>
-            <Box sx={{ flex: 1 }}>
-              <Stack direction="row" spacing={0.5} alignItems="center">
-                <Typography variant="h6">@{contact.username}</Typography>
-                {verifiedAt && (
-                  <Tooltip
-                    title={`Verificado ${new Date(verifiedAt).toLocaleDateString()}`}
-                  >
-                    <VerifiedUserIcon
-                      fontSize="small"
-                      color="success"
-                      sx={{ ml: 0.5 }}
-                    />
-                  </Tooltip>
-                )}
-              </Stack>
+            <UsernameAvatar
+              username={contact.username}
+              size={40}
+              verified={Boolean(verifiedAt)}
+            />
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Typography variant="h6" fontWeight={700} noWrap>
+                @{contact.username}
+              </Typography>
               {contact.display_name && (
-                <Typography variant="body2" color="text.secondary">
+                <Typography variant="body2" color="text.secondary" noWrap>
                   {contact.display_name}
                 </Typography>
               )}
@@ -305,12 +300,12 @@ export function ConversationView({
           <Box
             ref={scrollRef}
             sx={{
-              height: 360,
+              height: { xs: 420, md: 540 },
               overflowY: "auto",
               border: 1,
               borderColor: "divider",
-              borderRadius: 1,
-              p: 2,
+              borderRadius: 2,
+              p: { xs: 1.5, sm: 2 },
               backgroundColor: "background.default",
             }}
           >
@@ -319,16 +314,26 @@ export function ConversationView({
                 <CircularProgress size={20} />
               </Box>
             ) : messages.length === 0 ? (
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                textAlign="center"
-                sx={{ mt: 4 }}
+              <Stack
+                alignItems="center"
+                justifyContent="center"
+                sx={{ height: "100%", textAlign: "center", color: "text.secondary", px: 3 }}
               >
-                Aun no hay mensajes. Escribe el primero abajo.
-              </Typography>
+                <UsernameAvatar
+                  username={contact.username}
+                  size={64}
+                  verified={Boolean(verifiedAt)}
+                />
+                <Typography variant="body1" sx={{ mt: 1.5, fontWeight: 600 }}>
+                  Empieza la conversacion con @{contact.username}
+                </Typography>
+                <Typography variant="body2" sx={{ mt: 0.5 }}>
+                  Los mensajes se cifran de extremo a extremo. Tu primer mensaje
+                  abre una sesion segura.
+                </Typography>
+              </Stack>
             ) : (
-              <Stack spacing={1}>
+              <Stack spacing={1.25}>
                 {messages.map((m) => {
                   const own = m.direction === "outgoing";
                   const hasBody = m.body && m.body.length > 0;

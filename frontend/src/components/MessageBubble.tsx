@@ -20,6 +20,7 @@ import MoreVertIcon from "@mui/icons-material/MoreVert";
 import ReplyIcon from "@mui/icons-material/Reply";
 
 import type { ReactionSummary, ReplyPreview } from "../api/conversations";
+import { formatTimeOnly } from "../util/time";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "😂", "🙏", "🚀"];
 
@@ -136,14 +137,21 @@ export function MessageBubble(props: MessageBubbleProps) {
 
         <Box
           sx={{
-            px: 1.5,
-            py: 1,
-            borderRadius: 2,
+            px: 1.75,
+            py: 1.25,
+            borderRadius: 2.5,
+            // Asymmetric "tail" corner pointing toward the sender.
+            ...(ownBubble
+              ? { borderBottomRightRadius: 6 }
+              : { borderBottomLeftRadius: 6 }),
             backgroundColor: isDeleted
               ? "action.disabledBackground"
               : ownBubble
                 ? "primary.main"
-                : "action.hover",
+                : (t) =>
+                    t.palette.mode === "light"
+                      ? "#eef0fa"
+                      : t.palette.action.hover,
             color: isDeleted
               ? "text.disabled"
               : ownBubble
@@ -151,6 +159,10 @@ export function MessageBubble(props: MessageBubbleProps) {
                 : "text.primary",
             fontStyle: isDeleted ? "italic" : "normal",
             minWidth: 0,
+            boxShadow: (t) =>
+              t.palette.mode === "light"
+                ? "0 1px 2px rgba(15, 18, 38, 0.06)"
+                : "0 1px 2px rgba(0, 0, 0, 0.3)",
           }}
         >
           {isDeleted ? (
@@ -293,10 +305,7 @@ export function MessageBubble(props: MessageBubbleProps) {
           mt: 0.25,
         }}
       >
-        {new Date(createdAtMs).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        })}
+        {formatTimeOnly(createdAtMs)}
         {isEdited && " · editado"}
       </Typography>
 
