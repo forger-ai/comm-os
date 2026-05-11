@@ -1,0 +1,467 @@
+{
+  "name": "comm-os",
+  "version": "0.7.0",
+  "description": "Local-first end-to-end encrypted messaging for pyme teams. FastAPI backend, Vite + React frontend, SQLite storage.",
+  "changelog": [
+    {
+      "version": "0.7.0",
+      "summary": "UI polish pass — new theme with dark mode, sidebar app shell, polished bubbles + onboarding + settings drawer.",
+      "changes": [
+        "New visual identity: warm indigo/teal palette anchored on `#5b6cff` (light) / `#7c8bff` (dark), Inter typography, 12px shape radius, subtle elevation. MUI components get global overrides (button radius, chip pill shape, outlined input, dialog corner, etc.) so every screen inherits the new feel.",
+        "Three-state color mode: `auto` follows `prefers-color-scheme`, `light` and `dark` are explicit overrides. Preference persists to localStorage. Toggle lives in Settings → Apariencia (and in a quick-access icon on narrow screens).",
+        "App shell refactor: replaces the top tab bar with a left sidebar (Contactos / Espacios / Buscar) on desktop and a compact AppBar on narrow viewports. The user pill at the bottom-left opens a Settings drawer rather than dominating the main view.",
+        "New `UsernameAvatar` component: deterministic-color circle with initials, FNV-1a-hashed so two users always see the same color for the same handle. Optional green verified shield overlay. Used in the contact list, conversation header, mobile AppBar, and Settings drawer.",
+        "Onboarding: gradient hero card with bigger title, tri-state mode toggle (Crear nueva / Restaurar / Vincular), friendlier copy explaining that backups can sync history later, and full-width primary button.",
+        "Contact list: now a tappable List with avatars, verified badges, display-name secondary, and a polished empty state with icon + copy. The whole row opens the chat (cleaner than a separate chat icon).",
+        "Conversation views (1:1 + channel): header includes avatar + verified shield + display name (or the channel's brand-gradient `#` tile + workspace name). Message container grows to 540px on desktop, friendlier empty states (\"Empieza la conversacion con @bob\" with the peer's avatar), reduced padding on mobile.",
+        "MessageBubble: asymmetric border radius (the bottom corner pointing toward the sender stays small to evoke a chat tail), subtle 1px shadow, light-mode lavender background for incoming bubbles, time formatted via the new `util/time.ts` helper (`HH:mm`, `ayer HH:mm`, etc.).",
+        "Settings drawer (new): identity block with avatar + device chip + fingerprint, Apariencia toggle (light/auto/dark), Publish at relay, Mostrar frase de recuperacion, and the full Respaldo local section (Exportar / Importar / Sincronizar a mis equipos). Replaces the old always-visible IdentityCard so the main view focuses on conversations.",
+        "Splits the previous monolithic 970-LOC `App.tsx` into focused components (`IdentitySetup`, `SettingsDrawer`, `ContactsPanel`, `UsernameAvatar`, `util/time`). App.tsx is now ~370 LOC: state plumbing, layout shell, and routing between views.",
+        "Frontend builds clean (158.8 KB gzipped). All 205 backend tests still green — this is a pure UI commit."
+      ]
+    },
+    {
+      "version": "0.6.4",
+      "summary": "Auto history sync between own devices via seed-encrypted relay blob + offer envelope.",
+      "changes": [
+        "New endpoint `POST /api/backup/sync-to-siblings` builds the same encrypted backup the export endpoint produces, uploads it as an opaque blob to the relay's existing blob store, and sends a `history_sync_offer` 1:1 envelope to every other device of the local user. The relay sees only ciphertext; the blob is keyed on a 128-bit random id which travels inside the encrypted offer.",
+        "New envelope kind `KIND_HISTORY_SYNC_OFFER` carrying `{blob_id, size}`. The receive dispatcher (`_process_history_sync_offer`) gates on `contact.username == identity.username` (only our own siblings can offer), checks a new `HistorySyncImport` dedup table, downloads the blob via the existing signed `relay.download_blob`, decrypts with the shared BIP39 seed, and merges via the same idempotent path that powers the manual import flow.",
+        "Idempotency: `HistorySyncImport(blob_id)` is a UNIQUE table. A duplicate offer (same id, e.g. via repeated WS push or manual re-sync) short-circuits before the relay round-trip.",
+        "Crypto re-use: both devices share the BIP39 seed under Design B multi-device, so the receiver opens the backup with its own derived key — no separate key exchange. This piggybacks on v0.6.3's encrypted-backup container.",
+        "Frontend: new `Sincronizar a mis otros equipos` button in the identity card's Respaldo local section. Reports `siblings_notified` on success or surfaces relay errors when applicable.",
+        "Backend: refactor of `routers/backup.py` extracts `build_encrypted_archive(db, identity)` and `apply_encrypted_archive(db, encrypted, seed)` so the manual export, manual import, sync send, and sync receive all share the same payload + dedup semantics.",
+        "Tests: 6 new pytest cases (205 total green) covering: sync without siblings still uploads + reports 0 notified, sync with one sibling sends one offer to (alice_t, 2), 409 without identity, the full receive path (build backup → wipe db → inject offer envelope → pull → verify the bob contact + message reappear and a HistorySyncImport row exists), offers from non-siblings rejected with `history_sync_from_non_self` and no blob fetch attempted, and dedup short-circuits before download. Frontend builds clean (153.0 KB gzipped)."
+      ]
+    },
+    {
+      "version": "0.6.3",
+      "summary": "Encrypted local backup / restore (seed-locked .commos-backup files).",
+      "changes": [
+        "New `app.crypto.backup` module wraps any blob in a versioned, seed-encrypted container: `[ 8-byte magic 'COMMOSBK' | 1-byte version | 12-byte nonce | AES-GCM ciphertext+tag ]`. The AEAD key is derived via HKDF-SHA256(seed, info='commos-backup-key-v1'). The magic + version are bound into the AAD so a header swap can't trick the verifier.",
+        "Endpoints: `POST /api/backup/export` builds a ZIP archive containing the user's plaintext local state (contacts + verifications + workspaces + channels + members + messages + channel messages + reactions + attachments — including inline plaintext for any that are still in the local cache) and returns it encrypted with the local seed. `POST /api/backup/import` accepts a multipart file + the recovery phrase, decrypts, and merges row-by-row into the local DB.",
+        "Import is idempotent: every conflict-prone table has a stable cross-device handle (`client_id` for messages, `(target_kind, client_message_id, reactor_username, emoji)` for reactions, `(username, device_id)` for contacts, `id` for workspaces/channels/attachments). Re-running the same import is a no-op rather than a duplicate insert.",
+        "Out of scope for the export: Double Ratchet session state, pre-keys, peer / my channel keys. Those are device-bound and stale on another machine; the import recovers content, not crypto state. Future sessions and sender keys are established by the existing linking + pull flow.",
+        "Frontend: a new \"Respaldo local\" section in the identity card with two buttons. `Exportar respaldo` triggers a browser download of `comm-os-backup-<user>-<timestamp>.commos-backup`. `Importar respaldo` opens a dialog that asks for the file + the 24-word phrase and shows a per-table count on success (\"Importado: N contactos, M mensajes, ...\").",
+        "10 new pytest cases (199 total green): encrypt/decrypt round-trip, wrong-seed rejection, bad-magic rejection, export returns proper headers and a real zip after AEAD decrypt, 409 when no identity, full round-trip recovers messages + contacts after a DB wipe, idempotent re-import, 400 on wrong recovery phrase, 400 on garbage payload, export captures reactions and verifications. Frontend builds clean (152.8 KB gzipped)."
+      ]
+    },
+    {
+      "version": "0.6.2",
+      "summary": "Reply / quote on 1:1 and channel messages.",
+      "changes": [
+        "Every message can optionally reference another via `reply_to_client_id`. The send endpoint validates the target is a non-deleted message in the same thread, snapshots a 200-char preview + sender username, and includes them in the encrypted envelope so the receiver can render the quote even if they don't have the original locally (joined a channel late, freshly-linked sibling without history, etc.).",
+        "Schema additions on `Message` and `ChannelMessage`: `reply_to_client_id`, `reply_to_preview`, `reply_to_sender_username`. No FK — the original may not exist on every receiving device. Idempotent migration adds the three columns to legacy DBs.",
+        "`SendMessageRequest` / `SendChannelMessageRequest` accept `reply_to_client_id`; 404 `reply_target_not_found` when the id is unknown or the target is soft-deleted. Receive dispatchers persist the three fields from envelopes onto the new row.",
+        "`MessagePublic` / `ChannelMessagePublic` gain `reply_to: {client_id, preview_body, sender_username} | null`. The quote snapshot stays frozen at send time: editing the original later does not rewrite history (matches Slack/WhatsApp expectation).",
+        "Frontend: every bubble's hover-revealed `…` menu now exposes \"Responder\". Picking it sets a `replyTarget` and the compose row shows a `ReplyComposeBanner` (left-bordered preview with X to cancel) above the textfield. When the user hits Send, `reply_to_client_id` rides along on the request and the banner clears.",
+        "Frontend: each bubble renders an inset quote block above the body — `@sender_username` + truncated preview — styled to contrast with the bubble background. Both 1:1 and channel views share the same component.",
+        "9 new pytest cases (189 total green): reply persists `reply_to`, 404 on unknown target, 404 on deleted target, preview truncates to 200 chars, snapshot stays frozen after edit, channel reply round-trip, channel 404s mirror the 1:1 paths, and the default `reply_to: null` for non-replies. Frontend builds clean (151.9 KB gzipped)."
+      ]
+    },
+    {
+      "version": "0.6.1",
+      "summary": "Out-of-band identity verification (safety numbers).",
+      "changes": [
+        "Adds `app.crypto.compute_safety_number(a, b)`: SHA-256 of the canonically-sorted X25519 identity public keys + a `commos-safety-v1` domain tag, rendered as 16 groups of 4 hex chars. The pair is symmetric, so alice and bob compute the same string; comparing it through a trusted side channel (in person, phone, video) confirms no relay-side bundle swap happened between them.",
+        "New `ContactVerification` table keyed on `username` (verification is at the *peer* level, not per device, since CommOs's seed-shared multi-device model gives every device of a peer the same long-term identity keys). Stores a snapshot of the fingerprint hash so future code can detect identity-key rotation and invalidate the verification.",
+        "Endpoints: `GET /api/contacts/{u}/safety-number` returns `{hex, formatted, verified_at}`; `POST /api/contacts/{u}/verify` accepts `{fingerprint_hex}` and rejects with 400 `fingerprint_mismatch` if the hex doesn't match what the backend re-derives (so a corrupt frontend can't fake verification); `DELETE /api/contacts/{u}/verify` clears the bit. Removing a contact also drops its verification record.",
+        "`ContactPublic` now exposes `verified_at`. The list endpoint applies the staleness rule: if the stored fingerprint snapshot doesn't match the current peer key, `verified_at` reads as `null`.",
+        "Frontend: new `VerifyContactDialog` walks the user through comparing the safety number with the peer (16 groups of 4 hex chars in a copy-able monospace block), with `Marcar como verificado` / `Quitar verificacion` actions. The conversation header gains a shield icon (filled green when verified, outlined when not) that opens the dialog. The contact list shows a small green ✓ badge next to verified usernames.",
+        "10 new pytest cases (180 total green): symmetric safety number, distinct keys produce distinct fingerprints, 404 on unknown contact, verify with correct hex marks the contact and surfaces in `/contacts`, wrong hex rejected with 400, length validation 422, unverify clears state, staleness on identity-key change auto-invalidates, remove-contact drops the verification record so re-adding the peer starts from unverified. Frontend builds clean (151.5 KB gzipped)."
+      ]
+    },
+    {
+      "version": "0.6.0",
+      "summary": "Edit, delete, and emoji reactions on 1:1 and channel messages.",
+      "changes": [
+        "Cross-device handle: every send now mints a UUID `client_id` that travels in the encrypted envelope (and on the self-sync envelope to siblings). `Message.client_id` and `ChannelMessage.client_id` columns plus indexes are added via an idempotent migration; existing rows have NULL and become read-only for the new actions.",
+        "1:1 endpoints: `PATCH /api/conversations/{u}/messages/{client_id}` (edit body), `DELETE` (soft-delete, clears body and attachments), `POST .../reactions` and `DELETE .../reactions/{emoji}` (add/remove). Authorization gates restrict edit/delete to the original author.",
+        "Channel endpoints mirror those under `/api/channels/{id}/messages/{client_id}/...` with the same semantics. Fan-out helper sends the small mutate envelope to every channel-member device + every own sibling, so all machines see the same state.",
+        "Wire format: 5 new envelope kinds — `edit_user_message`, `delete_user_message`, `edit_channel_message`, `delete_channel_message`, `reaction` (with `target_kind: \"1to1\"|\"channel\"` and `action: \"add\"|\"remove\"`). Dispatcher applies them to the matching local row by `client_id`, keyed by sender authorization.",
+        "MessagePublic / ChannelMessagePublic responses now include `client_id`, `edited_at`, `deleted_at`, and `reactions: [{emoji, reactor_username}]`. Soft-deleted messages return body=\"\" and an empty attachment list.",
+        "New `Reaction` table keyed `(client_message_id, reactor_username, emoji)` UNIQUE; `target_kind` distinguishes 1:1 from channel. Idempotent on add (same reaction posted twice via fan-out paths is a no-op).",
+        "Frontend: a shared `MessageBubble` component (used by both 1:1 and channel views) renders a hover-revealed action row (paperclip-react + more menu), an inline edit textfield with save/cancel, a 6-emoji quick picker popover, reaction chips grouped by emoji with reactor tooltip + click-to-toggle, italic \"Mensaje eliminado\" placeholder for soft-deletes, and an \"editado\" suffix in the timestamp line.",
+        "11 new pytest cases (170 total green): edit round-trip with `edited_at`, edit unknown message → 404, soft delete, double-delete → 409, reaction add (with `reactor_username` in response), reaction idempotency, reaction remove, channel send persists `client_id`, channel edit + delete + reactions round-trip. Frontend builds clean (150.5 KB gzipped)."
+      ]
+    },
+    {
+      "version": "0.5.1",
+      "summary": "Closes the push loop: backend → frontend SSE so the UI re-renders the moment a message lands.",
+      "changes": [
+        "Adds `app.realtime.LocalEventBus`, an in-process pub/sub the routers call after committing plaintext rows. Backend publishes a `messages_changed` event from `drain_pending_envelopes` (when at least one envelope decrypts), `send_message`, and `send_channel_message`.",
+        "New endpoint `GET /api/conversations/stream` is a Server-Sent Events stream that subscribes to the bus and forwards every event as `data: {…}`. Emits an initial `event: ready` frame and a periodic comment keep-alive every 15s.",
+        "Frontend gains `api/realtime.ts`: a single shared `EventSource` is opened lazily on the first `useRealtimeRefresh(...)` call and torn down when the last view unsubscribes. The hook re-runs the caller's refresh function the moment the backend pushes — combined with the relay→backend WebSocket from v0.5.0, end-to-end latency for a new message becomes tens of milliseconds.",
+        "Polling fallback in `ConversationView` and `ChannelConversationView` relaxed from 4s to 30s; SSE is now the primary refresh trigger and the polling layer is just a backstop for the case where the EventSource cannot stay open.",
+        "Backend: 4 new pytest cases (159 total green) covering bus fan-out, slow-subscriber drop, and the publish hook from both 1:1 and channel send paths. The SSE wrapper itself is small enough that visual inspection suffices; testing it via TestClient is brittle because the framework reads the streaming response to completion before yielding control. Frontend builds clean."
+      ]
+    },
+    {
+      "version": "0.5.0",
+      "summary": "Real-time delivery via signed WebSocket between the local backend and the relay.",
+      "changes": [
+        "Adds `app.relay_ws_client.run_push_consumer`, an async task launched from the FastAPI lifespan that opens a long-lived signed WebSocket against the relay's new `/ws` endpoint. Whenever the relay pushes `{\"type\":\"new_pending\"}` the consumer triggers a drain of the pending queue, so envelopes become local plaintext history within tens of milliseconds rather than waiting for the next 4-second frontend poll tick.",
+        "Refactors `POST /api/conversations/pull` to delegate to a new `drain_pending_envelopes(db, identity)` helper. Both the HTTP polling path and the WebSocket push consumer go through it, so the polling fallback continues to work whenever the WebSocket is unavailable (relay down, handshake rejected, etc.).",
+        "Connection auth: the WS handshake reuses the canonical `X-CommOs-*` signing scheme (`GET /ws` with empty body), so the relay rejects unauthenticated connections with close code 4401 and accepts only the `(username, device_id)` whose signing pubkey matches the one on file.",
+        "Reconnect policy: exponential backoff capped at 60s on the client, ping/pong every 30s, and a per-connect drain that flushes anything queued while we were offline. A `COMMOS_DISABLE_WS_PUSH=1` env toggle skips the consumer entirely (used in pytest so the test suite doesn't try to reach a relay).",
+        "Pairs with comm-os-relay v0.8.0 which adds the `WS /ws` endpoint, a `ConnectionRegistry` keyed by `(username, device_id)`, and a notify hook in `POST /messages` that pushes `{\"type\":\"new_pending\"}` to every open socket for the recipient device.",
+        "Adds `websockets>=12.0` to backend deps. 2 new pytest cases (155 total green) covering the handshake signature shape and the shared drain helper writing local history with the same semantics as the HTTP path. Frontend behavior is unchanged — the existing 4s poll continues to work as a fallback today and will be replaced by an SSE-based local push in a follow-up commit."
+      ]
+    },
+    {
+      "version": "0.4.4",
+      "summary": "Frontend onboarding for device linking — multi-device sync now reachable through the UI.",
+      "changes": [
+        "Onboarding screen gains a third mode `Vincular este equipo`. Pasting the recovery phrase from the primary device + picking a `device_id` (default 2, 2–255) calls the backend `/api/identity/link` endpoint and registers this install as a sibling. Help text explains that previous messages do not back-sync automatically.",
+        "Identity card now shows an `Equipo N` chip next to the username so the user can tell at a glance which device this install is, with a primary-color highlight for `device_id=1`.",
+        "Backend `IdentityState` (`/api/identity/me`, `/init`, `/restore`, `/link`) now exposes `device_id` so the frontend can surface it without a second round-trip.",
+        "Frontend builds clean (147.8 KB gzipped). Backend pytest 153 cases stay green; the empty-identity-state shape test was updated to include the new `device_id: null` field.",
+        "End-to-end: a user can now (a) install on machine #1 → create identity → save phrase → publish bundle → message peers; (b) install on machine #2 → paste phrase → link as device 2 → publish bundle → join the relay; (c) message bob from machine #1 and see the same outgoing message appear on machine #2 (and vice versa); (d) every channel send propagates SKDM + ciphertext to both machines so the channel history stays consistent."
+      ]
+    },
+    {
+      "version": "0.4.3",
+      "summary": "Multi-device Fase D — channel SKDM + ciphertext fan-out to own siblings.",
+      "changes": [
+        "Channel send now reaches every device of every channel peer AND every sibling of the local user. Each sibling receives an SKDM under a per-device token in `distributed_to` (`username:device_id`) and the channel ciphertext as a separate envelope, exactly like a peer device.",
+        "Receive dispatcher: when a `channel_message` envelope arrives via the 1:1 session of one of our own siblings (i.e., `contact.username == identity.username`), the resulting ChannelMessage is persisted with `direction=\"outgoing\"` and `sent_at` set, so the user's other machines display their own channel messages as authored-by-them rather than incoming-from-themselves.",
+        "Auto-creation of workspace + channel + members on SKDM receive (already in place from Fase 2) gives a freshly-linked sibling everything it needs to render the conversation as soon as the first SKDM lands.",
+        "PeerChannelKey schema unchanged: each device of a peer uses its own random `distribution_id`, so the existing `(channel_id, sender_username, distribution_id)` unique constraint already supports per-device sender keys without a migration.",
+        "Tests: 3 new pytest cases (153 total) covering channel fan-out to a sibling (4 envelopes — SKDM + ciphertext × bob + sibling), sibling-side receive lands as outgoing in the local channel history, and absence of siblings keeps `distributed_to` peer-only.",
+        "With this commit the multi-device backend is feature-complete (Fases A–D). The remaining piece is the frontend onboarding flow that drives `/api/identity/link` so the user can actually connect a second machine through the UI."
+      ]
+    },
+    {
+      "version": "0.4.2",
+      "summary": "Multi-device Fase C — link a second own device + self-fan-out for 1:1 messages.",
+      "changes": [
+        "Adds `POST /api/identity/link` so a user can install CommOs on a second machine, paste their 24-word recovery phrase, pick `device_id` (>= 2), and register as a sibling of their primary device. The seed-derived signing key matches the existing one on the relay, so the relay's new cross-device gate accepts the registration.",
+        "1:1 sends now also fan out to every other device of the local user as a separate `kind=self_sync_message` envelope carrying the original `to_username` and body. The receiving sibling decrypts it and persists a `direction=outgoing` Message anchored on the matching peer Contact — so the user's other machines see what they sent on this one.",
+        "Sibling discovery is on-demand: `send_message` calls `relay.fetch_bundles(my_username)` and persists Contact rows for any new own devices that have appeared since the last send. Failures contacting the relay degrade gracefully and do not block the primary peer fan-out.",
+        "Self-sync envelopes from peers (i.e., not from one of our own siblings) are rejected at the dispatcher level (`self_sync_from_non_self`); envelopes that target a username we do not yet have locally are dropped with `self_sync_unknown_peer` until the user adds the contact on this device.",
+        "Pairs with comm-os-relay v0.7.1 which enforces that every device under the same username shares the same Ed25519 signing key — closing the flank where an attacker could claim a victim's free `device_id` with a different key.",
+        "Backend: 7 new pytest cases (150 total) covering link endpoint shape + 422 on `device_id=1` + 409 when an identity already exists, send-side fan-out to siblings, send-without-siblings parity, and receive-side `self_sync_message` landing as outgoing history including the unknown-peer drop path. Channel SKDM-to-own-devices and channel self-sync stay for Fase D."
+      ]
+    },
+    {
+      "version": "0.4.1",
+      "summary": "Multi-device Fase B — fan-out to every peer device on 1:1 and channel sends.",
+      "changes": [
+        "`Contact` is now keyed on `(username, device_id)`. Adding a contact calls `relay.fetch_bundles(username)` and persists one row per registered device; the local UI groups by username and reports `device_count`.",
+        "`POST /api/conversations/{username}/messages` fans out: a separate Double Ratchet envelope is encrypted and posted for every peer device (and to the per-device queue on the relay via `to_device_id`). Local history shows one entry, anchored on the lowest-device-id Contact row.",
+        "`POST /api/channels/{id}/messages` fan-outs the channel ciphertext to every device of every channel peer, plus a fresh SKDM to each device that has not yet been bootstrapped under the current `distribution_id`. The `distributed_to` bookkeeping is now per `(username, device_id)`.",
+        "Receive-side dispatcher (`/api/conversations/pull`) uses `(from_username, from_device_id)` to look up or auto-create the matching peer Contact, so envelopes from device 1 and device 2 of the same peer install distinct sessions.",
+        "`DELETE /api/contacts/{username}` removes every device row plus the associated Sessions in one transaction.",
+        "Backend: 5 new pytest cases (143 total) covering two-device add, 1:1 fan-out, channel fan-out, no-repeat SKDM across devices, and remove-contact dropping every row. Existing 138 tests stay green with the migration to per-device storage.",
+        "No frontend change yet — the multi-device flow becomes user-visible when Fase C lands the second-own-device linking."
+      ]
+    },
+    {
+      "version": "0.4.0",
+      "summary": "Multi-device foundation (Fase A) — per-device addressing on the relay wire format.",
+      "changes": [
+        "Adds `device_id` to the `Identity` table (default 1, idempotent migration). Every signed relay request now carries `X-CommOs-Device-Id`, and the publish payload declares `device_id` so the relay can key bundles per device.",
+        "`RelayCredentials` gains `device_id`; the relay client sends `from_device_id` and `to_device_id` on `/messages`, supports `?device_id=N` on `/bundle` and `/bundle/{u}/stats`, and exposes a new `fetch_bundles(username) -> list[FetchedBundle]` for enumerating all of a peer's devices.",
+        "Backward-compatible: existing single-device installs keep working as `device_id=1`. No user-visible changes yet — multi-device fan-out (Fase B), self-linking (C), and channel SKDM-to-own-devices (D) ship in follow-up commits.",
+        "Pairs with comm-os-relay v0.7.0 which keys `StoredBundle`, OPK pool, and pending queue on `(username, device_id)`, adds `GET /bundles/{username}` to enumerate devices, and validates that signed `from_device_id` matches the asserting device.",
+        "Backend: 138 tests green (2 new) confirming the bundle response includes `device_id` and the publish payload reaches the relay with the right value."
+      ]
+    },
+    {
+      "version": "0.3.3",
+      "summary": "Polishes attachment UX with inline image previews and drag-and-drop uploads.",
+      "changes": [
+        "Image attachments (mime image/*, ≤5 MB) now render as inline thumbnails in the bubble instead of a generic file chip. Clicking the thumbnail downloads the original.",
+        "Both ConversationView and ChannelConversationView now accept drag-and-drop file uploads onto the message scroll area, with a visual drop hint while dragging.",
+        "Backend unchanged; both flows reuse the existing /api/attachments/{id}/content endpoint and per-attachment AEAD key. Object URLs are revoked on unmount to prevent memory leaks."
+      ]
+    },
+    {
+      "version": "0.3.2",
+      "summary": "Wires encrypted attachments into 1:1 and channel messages, plus frontend compose + download UI (closes Fase 3).",
+      "changes": [
+        "Outgoing 1:1 and channel messages now carry attachment metadata (blob_id + per-file AEAD key + filename + mime + size) inside the encrypted message wrapper, so recipients learn the key without exposing it to the relay.",
+        "Receive-side dispatcher persists incoming Attachment rows for both kinds with direction='incoming'; on first download the backend fetches the relay blob with the embedded key.",
+        "POST /api/conversations/{username}/messages and POST /api/channels/{id}/messages accept attachment_ids: list[str] (max 10) and reject empty body+no-attachments with 400 body_or_attachments_required. Attachments cannot be reused across messages (409 attachment_already_linked).",
+        "MessagePublic and ChannelMessagePublic responses include attachments: AttachmentSummary[] (id, filename, mime, size).",
+        "Frontend: paperclip button in the compose row of both ConversationView and ChannelConversationView, multi-file picker, pending-upload chips with progress + remove, and download chips on each bubble that trigger /api/attachments/{id}/content with the original filename.",
+        "Tests: 3 new pytest cases (136 total green) covering 1:1 and channel attachment send + receive wire-up, plus reject-empty and reject-already-linked guards. Frontend builds clean."
+      ]
+    },
+    {
+      "version": "0.3.1",
+      "summary": "Adds encrypted attachment uploads and downloads (Fase 3, half 2 — backend only).",
+      "changes": [
+        "Each attachment is encrypted on the device with a fresh AES-256-GCM key (`app.crypto.blobs`). The ciphertext is uploaded to the relay's blob store; the key stays in the local Attachment row alongside the relay blob id.",
+        "Adds POST /api/attachments (multipart upload, max 50 MB) that encrypts, ships the ciphertext to the relay, persists the metadata, and caches the plaintext under data/attachments/<id> so the user re-downloads instantly.",
+        "Adds GET /api/attachments/{id} (metadata) and GET /api/attachments/{id}/content (decrypted bytes; falls back to the relay when the local cache was evicted).",
+        "Pairs with comm-os-relay v0.6.0 which adds POST /blob and GET /blob/{blob_id} endpoints (signed, 50 MB cap).",
+        "Backed by 10 new pytest cases (128 total green) covering upload, local cache hit, relay fallback, decrypt failure on tampered ciphertext, and the 400/413/503/404 error paths.",
+        "Wiring attachments into outbound 1:1 and channel message envelopes (so recipients learn the AEAD key) is the next commit."
+      ]
+    },
+    {
+      "version": "0.3.0",
+      "summary": "Starts Fase 3 with local full-text search across 1:1 and channel history.",
+      "changes": [
+        "Adds a SQLite FTS5 virtual table (message_search) backed by triggers that mirror inserts, updates, and deletes from message and channelmessage. Backfills from existing rows on first migration so the index works without manual reindexing.",
+        "Adds GET /api/search?q=...&limit=... that runs an FTS5 MATCH, hydrates each hit with conversation context (contact for 1:1, channel + workspace for group), and returns an FTS5 snippet with <mark> highlights.",
+        "Sanitizes user queries into prefix-match tokens so casual queries like 'presupuesto Q2!' do not blow up FTS syntax.",
+        "Adds a third app tab Buscar with a debounced search input, snippet rendering with mark highlights, and per-hit metadata (channel, workspace, sender).",
+        "Backed by 12 new pytest cases (118 total, all green) covering hit shape, prefix match, multi-token AND, limit, query sanitization, trigger reaction to delete and update, both kinds in one query, and empty / whitespace queries."
+      ]
+    },
+    {
+      "version": "0.2.4",
+      "summary": "Rotates the local sender key on member removal (forward secrecy).",
+      "changes": [
+        "Removing a workspace member now rotates the local MyChannelKey for every channel of that workspace: fresh distribution_id, fresh signing key, fresh chain key, and distributed_to reset to empty.",
+        "Removing a channel member triggers the same rotation just for that channel.",
+        "The next channel send after a removal therefore SKDMs every remaining member with the new sender key, and the removed user can no longer derive future message keys with the chain key they previously received.",
+        "Adds 3 new pytest cases (106 total green) that verify rotation on workspace and channel member removal, and that removal without an existing MyChannelKey is a no-op."
+      ]
+    },
+    {
+      "version": "0.2.3",
+      "summary": "Frontend UI for workspaces, channels, and group conversations.",
+      "changes": [
+        "Adds a tabbed onboarded view: Contactos vs Espacios.",
+        "Espacios shows the workspace list with a create-workspace form, drills down into a workspace detail (channels list, members list, owner-only add and delete actions), and into a channel conversation view.",
+        "Channel conversation view renders chat bubbles per sender with @username labels for incoming messages, polls /api/conversations/pull every 4 seconds, and shows the per-send delivery summary (delivered_to, skdm_sent_to, skipped) as small chips.",
+        "Creating a channel auto-adds every existing workspace member to it as a best-effort convenience."
+      ]
+    },
+    {
+      "version": "0.2.2",
+      "summary": "Wires Sender Keys end-to-end: channel messages with SKDM fan-out and group decryption on pull.",
+      "changes": [
+        "Adds MyChannelKey, PeerChannelKey, and ChannelMessage SQLModel tables.",
+        "Wraps every 1:1 ratchet plaintext in a small JSON envelope {kind, ...}; supports kinds user_message, skdm, channel_message; falls back to legacy plaintext when JSON parsing fails.",
+        "Adds POST /api/channels/{id}/messages: encrypts the body with the channel's sender key, sends a 1:1 SKDM to every member that has not yet received the current distribution_id, then sends the channel ciphertext 1:1 to each peer. Persists outgoing ChannelMessage and tracks distributed_to per channel.",
+        "Adds GET /api/channels/{id}/messages returning the local plaintext history.",
+        "Updates /api/conversations/pull to dispatch by kind: SKDMs auto-create the workspace + channel + member rows on the receiver side and install a PeerChannelKey; channel ciphertexts are decrypted with the matching peer key and persisted.",
+        "Refactors 1:1 send into send_one_to_one_payload, shared by the user-message route and channel fan-out.",
+        "Backed by 9 new pytest cases covering send (alone, with peer, no-repeat SKDM, 404, 403) and receive (auto-create + decrypt, missing peer key skip, JSON-wrapper regression). Total suite: 103 green in <5s.",
+        "Frontend for workspaces, channels, and group conversations is the next commit."
+      ]
+    },
+    {
+      "version": "0.2.1",
+      "summary": "Adds the Sender Keys group-crypto primitive (internal).",
+      "changes": [
+        "Adds app.crypto.sender_keys with SenderKeyState, ReceiverState, SenderKeyDistribution, and GroupCiphertext.",
+        "Implements per-sender chain ratcheting (HMAC-SHA256 derive + advance), AES-256-GCM message encryption with random nonces, and Ed25519 signatures over distribution_id || iteration_be64 || ciphertext.",
+        "Supports forward skips up to 256 iterations and a 100-key cache for out-of-order delivery within a window.",
+        "Exposes serialize / from_dict helpers so sender and receiver state can be persisted in SQLite.",
+        "Backed by 15 new pytest cases (94 total green in <4s) covering round-trip, in-order chains, out-of-order within window, tampered ciphertext / signature / AD, distribution_id mismatch, distinct senders, runaway forward skips, eviction of old skipped keys, and dict round-trip for every state.",
+        "Documented in ADR 0002. Group messaging endpoints and SKDM delivery via the existing 1:1 Double Ratchet are the next commits."
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "summary": "Starts Fase 2 with workspaces and channels (data model + CRUD).",
+      "changes": [
+        "Adds four SQLModel tables: Workspace (owner_username), WorkspaceMember (with roles owner/member), Channel (unique name per workspace), ChannelMember.",
+        "Adds an /api/workspaces router with workspace CRUD, channel CRUD, and member management endpoints. The local user owns workspaces they create and is the only role allowed to add or remove members and create or delete channels.",
+        "Validates that workspace members are either the local identity or a known contact, and channel members are a subset of workspace members.",
+        "Removing a workspace member also removes them from every channel of that workspace; deleting a workspace cascades through all its channels and memberships.",
+        "Adds 19 new router pytest cases (79 total, all green in <3s).",
+        "Group encryption (Sender Keys) and channel messaging are NOT yet wired up — that is the next commit."
+      ]
+    },
+    {
+      "version": "0.1.10",
+      "summary": "Adds router-level integration tests covering identity, contacts, and conversations.",
+      "changes": [
+        "Adds 39 new pytest cases (60 total, all green in <2s) that drive the FastAPI app via TestClient with mocked relay calls.",
+        "Covers identity bootstrap, recovery phrase round-trip, restore, publish, and refill including relay-error mappings.",
+        "Covers contact add (with signed pre-key signature verification), list, remove, and error paths.",
+        "Covers conversations send (initial vs subsequent envelopes) and pull (auto-create contact, OPK consumption, skip on missing OPK or unknown sender).",
+        "Replaces the deprecated datetime.utcnow() with timezone-aware datetime.now(timezone.utc) in /publish."
+      ]
+    },
+    {
+      "version": "0.1.9",
+      "summary": "Refills one-time pre-keys when the relay's pool gets low.",
+      "changes": [
+        "Adds POST /api/identity/refill-prekeys: queries the relay's GET /bundle/{username}/stats, and if the remote OPK pool is below the threshold (default 20) tops it back to the target (default 100) with freshly generated keys, persisted locally and republished to the relay.",
+        "app.relay_client gains fetch_bundle_stats which calls the unauthenticated stats endpoint.",
+        "Frontend calls /refill-prekeys once at app startup as soon as the identity is loaded."
+      ]
+    },
+    {
+      "version": "0.1.8",
+      "summary": "Adds identity backup and restore through a 24-word recovery phrase.",
+      "changes": [
+        "Roots identity in a 32-byte master seed and derives identity, signing, and registration material via HKDF-SHA256 with versioned context strings.",
+        "Stores the seed locally in a new identity.seed column (idempotent migration).",
+        "Encodes the seed as a 24-word BIP39 English mnemonic.",
+        "Adds GET /api/identity/recovery-phrase to display the phrase and POST /api/identity/restore to recreate the identity from a phrase plus a username and display name.",
+        "Frontend: new 'Mostrar frase de recuperacion' button with a warning dialog showing the 24 words; the onboarding screen gains a 'Crear nueva' / 'Restaurar con frase' toggle.",
+        "Tests: 9 new pytest cases covering deterministic derivation, phrase round-trip, invalid input, and seed-to-identity reproducibility (21 total, all green).",
+        "Limitations: pre-keys, sessions, contacts, and message history are NOT covered by the phrase. Identities created before v0.1.8 keep working but have no recovery phrase."
+      ]
+    },
+    {
+      "version": "0.1.7",
+      "summary": "Signs every relay request with the local Ed25519 identity key.",
+      "changes": [
+        "Adds RelayCredentials and signs /register, /messages, /messages/pending requests with the local identity's signing key.",
+        "Maps relay 401 / 403 responses to a typed RelayUnauthorized error in app.relay_client.",
+        "Requires comm-os-relay v0.3.0 or later; older relays without authentication still work but no longer reject forged senders."
+      ]
+    },
+    {
+      "version": "0.1.6",
+      "summary": "Closes Fase 1 — encrypted 1:1 conversations end to end.",
+      "changes": [
+        "Adds POST /api/conversations/{username}/messages: first message runs X3DH active and starts a Double Ratchet session; subsequent messages reuse the session.",
+        "Adds GET /api/conversations/{username}/messages returning the local plaintext history.",
+        "Adds POST /api/conversations/pull which drains pending envelopes from the relay, decrypts them (initial messages bootstrap a session via X3DH passive), and persists the plaintext history.",
+        "Auto-creates a Contact when a first message arrives from an unknown sender; consumed one-time pre-keys are marked locally.",
+        "Frontend gains a conversation view with chat bubbles, compose box, and 4-second polling that calls /pull while open.",
+        "Adds an idempotent migration to add session.initiated_by_us to existing local databases.",
+        "Renames the internal session wrapper from Session to Ratchet to avoid collision with the SQLModel Session table and sqlmodel.Session."
+      ]
+    },
+    {
+      "version": "0.1.5",
+      "summary": "Wraps Double Ratchet sessions and clears the ADR validation gate (internal).",
+      "changes": [
+        "Adds app.crypto.session with concrete subclasses for python-doubleratchet (KDF: HKDF-SHA256, AEAD: AES-256-GCM, DH: X25519, Header encoding).",
+        "Exposes a Session wrapper with encrypt/decrypt/serialize/restore methods and start_active/start_passive helpers.",
+        "Persists ratchet state as JSON-encoded bytes ready for the Session.state column.",
+        "Adds end-to-end pytest suite covering round-trip, the ADR 10x10 validation gate, out-of-order delivery, state serialize/restore, and authentication failures (12 tests, all green)."
+      ]
+    },
+    {
+      "version": "0.1.4",
+      "summary": "Adds the X3DH key agreement primitive (internal).",
+      "changes": [
+        "Adds app.crypto.x3dh with derive_active and derive_passive on top of pynacl X25519 and HKDF-SHA256.",
+        "Backs the primitive with unit tests for active/passive symmetry, distinct-identity divergence, and argument validation.",
+        "Documents the integration approach in ADR 0001 addendum: hand-rolled X3DH plus python-doubleratchet for ongoing sessions."
+      ]
+    },
+    {
+      "version": "0.1.3",
+      "summary": "Adds relay publication and contact management.",
+      "changes": [
+        "Connects the backend to a comm-os-relay server via the new app.relay_client module.",
+        "Adds POST /api/identity/publish to send the local bundle to the relay.",
+        "Adds /api/contacts endpoints to add a contact by username (fetches their bundle from the relay and verifies the signed pre-key signature), list contacts, and remove a contact.",
+        "Declares RELAY_URL in the backend service environment with a sane local default."
+      ]
+    },
+    {
+      "version": "0.1.2",
+      "summary": "Generates the local pre-key bundle on first setup.",
+      "changes": [
+        "Generates a signed pre-key and 100 one-time pre-keys when the identity is created.",
+        "Stores pre-key material in the local SQLite database.",
+        "Exposes the public bundle through GET /api/identity/bundle for upcoming relay sync."
+      ]
+    },
+    {
+      "version": "0.1.1",
+      "summary": "Adds local identity bootstrap.",
+      "changes": [
+        "Generates a local X25519 + Ed25519 identity pair on first setup.",
+        "Stores identity material in the local SQLite database.",
+        "Exposes identity init and lookup endpoints for the frontend.",
+        "Shows an onboarding screen and identity card with public key fingerprint."
+      ]
+    },
+    {
+      "version": "0.1.0",
+      "summary": "Initial app bootstrap from the vite-fastapi-sqlite skeleton.",
+      "changes": [
+        "Sets up the comm-os repository structure for the vite-fastapi-sqlite stack.",
+        "Provides placeholder UI and a working FastAPI backend over SQLite.",
+        "Reserves capability declarations for end-to-end messaging, encrypted relay, and local files."
+      ]
+    }
+  ],
+  "author": "CommOs",
+  "license": "MIT",
+  "stack": {
+    "backend": {
+      "language": "python",
+      "framework": "fastapi",
+      "package_manager": "uv",
+      "database": "sqlite",
+      "python_version": "3.12"
+    },
+    "frontend": {
+      "language": "typescript",
+      "framework": "react",
+      "bundler": "vite",
+      "ui": "mui",
+      "node_version": "24"
+    }
+  },
+  "catalog": {
+    "display_name": "CommOs",
+    "short_description": "Mensajeria cifrada de extremo a extremo para tu equipo. Tus datos, tu equipo.",
+    "description": "CommOs es una app local de mensajeria para equipos pyme. Mensajes y archivos se cifran de extremo a extremo y se guardan en tu equipo. Un relay liviano transporta solo paquetes ya cifrados y no puede leer su contenido.",
+    "category": "communication",
+    "capabilities": [
+      {
+        "id": "local_messages",
+        "title": "Guardar mensajes en tu equipo",
+        "description": "Mantiene el historial de mensajes cifrado en una base local en tu computador."
+      },
+      {
+        "id": "encrypted_relay",
+        "title": "Conectar a un relay cifrado",
+        "description": "Envia y recibe paquetes ya cifrados a traves de un servidor relay que no puede leer el contenido."
+      },
+      {
+        "id": "local_files",
+        "title": "Guardar archivos compartidos en tu equipo",
+        "description": "Los archivos compartidos en una conversacion se guardan cifrados en tu equipo y se descifran al abrirlos."
+      }
+    ],
+    "supported_platforms": [
+      "darwin_arm64",
+      "darwin_x64"
+    ],
+    "release": {
+      "repository": "forger-ai/comm-os",
+      "tag_template": "{name}/v{version}",
+      "asset_name_template": "{name}-{version}.zip",
+      "catalog_repository": "forger-ai/apps-catalog",
+      "catalog_manifest_path": "vite-fastapi-sqlite/comm-os/manifest.json"
+    }
+  },
+  "services": [
+    {
+      "name": "backend",
+      "type": "http",
+      "context": "./backend",
+      "port": 8000,
+      "command": "uv run fastapi dev src/app/main.py --host 0.0.0.0 --port 8000",
+      "healthcheck": "/api/health",
+      "environment": {
+        "DATABASE_URL": "sqlite:////app/data/comm_os.sqlite",
+        "CORS_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173",
+        "RELAY_URL": "http://127.0.0.1:8766"
+      },
+      "volumes": [
+        { "source": "./backend", "target": "/app" },
+        { "source": "./backend/data", "target": "/app/data", "persist": true }
+      ]
+    },
+    {
+      "name": "frontend",
+      "type": "http",
+      "context": "./frontend",
+      "port": 5173,
+      "command": "npm run dev -- --host 0.0.0.0 --port 5173",
+      "environment": {
+        "VITE_API_BASE_URL": "http://localhost:8000"
+      },
+      "depends_on": ["backend"]
+    }
+  ],
+  "skills": ["./skills/stack-database-extension"]
+}
